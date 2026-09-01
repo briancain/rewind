@@ -29,6 +29,44 @@ variable "auth_rate_limit" {
   default     = 100
 }
 
+variable "scanner_signature_uri_patterns" {
+  description = "Regexes matched against the lowercased URI path by the scanner-signature rule; WAF allows at most 10. Every entry must be a stack this platform does not run (PHP, ASP/JSP, WordPress, dotfiles, Spring actuator), so a match is definitionally hostile and there is no legitimate population to false-positive on."
+  type        = list(string)
+  default = [
+    "\\.(php|aspx?|jsp|cgi)",
+    "/\\.(git|svn|env|ssh|aws)",
+    "/wp-",
+    "/cgi-bin/",
+    "/phpmyadmin",
+    "/vendor/",
+    "/actuator",
+  ]
+
+  validation {
+    condition     = length(var.scanner_signature_uri_patterns) <= 10
+    error_message = "AWS WAF allows at most 10 regular_expression entries per regex pattern set."
+  }
+}
+
+# Patterns for the scanner-signature rule, held in a regex pattern set so the list is editable
+# without touching the rule.
+resource "aws_wafv2_regex_pattern_set" "scanner_signature" {
+  name        = "${var.name}-scanner-signature"
+  scope       = "REGIONAL"
+  description = "URI paths only a vulnerability scanner would request on this platform."
+
+  dynamic "regular_expression" {
+    for_each = var.scanner_signature_uri_patterns
+    content {
+      regex_string = regular_expression.value
+    }
+  }
+
+  tags = {
+    Name = "${var.name}-scanner-signature"
+  }
+}
+
 resource "aws_wafv2_web_acl" "this" {
   name        = "${var.name}-alb"
   scope       = "REGIONAL"
@@ -222,6 +260,40 @@ resource "aws_wafv2_web_acl" "this" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "${var.name}-auth-rate-limit"
+      sampled_requests_enabled   = true
+    }
+  }
+
+  # 6. Scanner signature — path probes for stacks this platform doesn't run. COUNT only: it exists to
+  # attribute scan traffic on the dashboard (the app-log-based vuln-scan-404 filter can't see the
+  # frontend's 404s, so ~8k probes in 14 days never registered). Flipping it to block{} would also
+  # block Amazon's own authorized DAST/Crusader scanners, so that promotion is a deliberate decision.
+  rule {
+    name     = "scanner-signature"
+    priority = 5
+
+    action {
+      count {}
+    }
+
+    statement {
+      regex_pattern_set_reference_statement {
+        arn = aws_wafv2_regex_pattern_set.scanner_signature.arn
+
+        field_to_match {
+          uri_path {}
+        }
+
+        text_transformation {
+          priority = 0
+          type     = "LOWERCASE"
+        }
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "${var.name}-scanner-signature"
       sampled_requests_enabled   = true
     }
   }

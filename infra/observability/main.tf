@@ -77,9 +77,10 @@ locals {
   services = ["identity", "video-catalog", "upload", "streaming", "social", "search", "transcode", "frontend"]
 
   # Each region occupies a vertical band: a height-2 header text widget, then the metric grid
-  # (original single-region layout offset by +2), a diagnostics row at +38, and an L7 traffic /
-  # edge-harm diagnostics row at +44. Band height = 50; region idx i starts at i*50.
-  band_height = 50
+  # (original single-region layout offset by +2), a diagnostics row at +38, an L7 traffic /
+  # edge-harm diagnostics row at +44, and a 4xx-attribution row at +50. Band height = 56; region
+  # idx i starts at i*56.
+  band_height = 56
 
   widgets = flatten([
     for idx, r in var.regions : [
@@ -399,6 +400,45 @@ locals {
             ["AWS/ApplicationELB", "HTTPCode_Target_5XX_Count", "LoadBalancer", data.terraform_remote_state.region[r].outputs.alb_arn_suffix, { stat = "Sum", period = 300, label = "target 5xx" }],
             ["AWS/ApplicationELB", "HTTPCode_ELB_5XX_Count", "LoadBalancer", data.terraform_remote_state.region[r].outputs.alb_arn_suffix, { stat = "Sum", period = 300, label = "ELB 5xx (503)" }],
             ["AWS/WAFV2", "BlockedRequests", "WebACL", "${var.name}-alb", "Region", r, "Rule", "ALL", { stat = "Sum", period = 300, label = "WAF blocked (all rules)" }],
+          ]
+          view = "timeSeries"
+        }
+      },
+      # Attribution row for the error-ratio-4xx alarm, which is ALB-wide and so can't say WHICH
+      # service is failing. Frontend-only 4xx reads as a scan; identity/catalog 4xx reads as a
+      # credential attack or a broken client contract.
+      {
+        type   = "metric"
+        x      = 0
+        y      = idx * local.band_height + 50
+        width  = 12
+        height = 6
+        properties = {
+          title  = "4xx by Target Group (diagnostic)"
+          region = r
+          metrics = [
+            [{ expression = "SEARCH('{AWS/ApplicationELB,LoadBalancer,TargetGroup} MetricName=\"HTTPCode_Target_4XX_Count\" LoadBalancer=\"${data.terraform_remote_state.region[r].outputs.alb_arn_suffix}\"', 'Sum', 300)", id = "tg4xx", label = "target 4xx" }],
+            ["AWS/ApplicationELB", "HTTPCode_ELB_4XX_Count", "LoadBalancer", data.terraform_remote_state.region[r].outputs.alb_arn_suffix, { stat = "Sum", period = 300, label = "ELB 4xx (incl. WAF 403s)" }],
+          ]
+          view = "timeSeries"
+        }
+      },
+      # Scanner probing (the WAF scanner-signature Count rule) alongside the two rate-limit rules'
+      # blocks. Deliberately dashboard-only: probes run at a near-constant background rate, so an
+      # alarm on them would ticket daily without anything being broken.
+      {
+        type   = "metric"
+        x      = 12
+        y      = idx * local.band_height + 50
+        width  = 12
+        height = 6
+        properties = {
+          title  = "Scanner Probes & Rate-Limit Blocks (diagnostic)"
+          region = r
+          metrics = [
+            ["AWS/WAFV2", "CountedRequests", "WebACL", "${var.name}-alb", "Region", r, "Rule", "${var.name}-scanner-signature", { stat = "Sum", period = 300, label = "scanner-signature probes" }],
+            ["AWS/WAFV2", "BlockedRequests", "WebACL", "${var.name}-alb", "Region", r, "Rule", "${var.name}-rate-limit", { stat = "Sum", period = 300, label = "rate-limit blocks" }],
+            ["AWS/WAFV2", "BlockedRequests", "WebACL", "${var.name}-alb", "Region", r, "Rule", "${var.name}-auth-rate-limit", { stat = "Sum", period = 300, label = "auth rate-limit blocks" }],
           ]
           view = "timeSeries"
         }

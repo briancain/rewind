@@ -530,10 +530,13 @@ resource "aws_cloudwatch_metric_alarm" "waf_rate_limit_blocking" {
   alarm_actions       = [local.ticket_topic_arn]
   treat_missing_data  = "notBreaching"
 
+  # The Rule dimension carries the rule's METRIC name (verified against emitted metrics:
+  # rewind-dev-common, rewind-dev-ip-reputation, ...), not its rule name — so it must match the WAF
+  # module's `metric_name = "${var.name}-rate-limit"` or the alarm watches a metric that never exists.
   dimensions = {
     WebACL = var.web_acl_name
     Region = var.region
-    Rule   = "rate-limit"
+    Rule   = "${var.name}-rate-limit"
   }
 
   tags = var.tags
@@ -564,12 +567,12 @@ resource "aws_cloudwatch_metric_alarm" "waf_auth_rate_limit_blocking" {
   alarm_actions       = [local.ticket_topic_arn]
   treat_missing_data  = "notBreaching"
 
-  # Must match the auth rate-based rule's NAME in the WAF module ("auth-rate-limit"), not its
-  # metric_name — the CloudWatch Rule dimension carries the rule name.
+  # Must match the auth rate-based rule's metric_name in the WAF module — the CloudWatch Rule
+  # dimension carries the rule's metric name, not its rule name.
   dimensions = {
     WebACL = var.web_acl_name
     Region = var.region
-    Rule   = "auth-rate-limit"
+    Rule   = "${var.name}-auth-rate-limit"
   }
 
   tags = var.tags
@@ -703,6 +706,8 @@ resource "aws_cloudwatch_metric_alarm" "error_ratio_5xx" {
 # Baseline-independent 4xx error RATIO — a coarse, scale-free abuse/scan backstop (see
 # error_ratio_4xx_threshold_pct). Precise path-probing detection is the vuln-scan-404 alarm below;
 # this catches the broader "most of our edge traffic is failing" shape (mass scan / broken contract).
+# Counts target AND ELB-generated 4xx (mirroring the 5xx sibling): a WAF 403 or an ALB-rejected
+# request never reaches a pod, so blocking abuse at the edge would otherwise zero this numerator.
 resource "aws_cloudwatch_metric_alarm" "error_ratio_4xx" {
   alarm_name          = "${var.name}-error-ratio-4xx"
   comparison_operator = "GreaterThanThreshold"
@@ -736,8 +741,19 @@ resource "aws_cloudwatch_metric_alarm" "error_ratio_4xx" {
     }
   }
   metric_query {
+    id          = "e4xx"
+    return_data = false
+    metric {
+      metric_name = "HTTPCode_ELB_4XX_Count"
+      namespace   = "AWS/ApplicationELB"
+      period      = 300
+      stat        = "Sum"
+      dimensions  = { LoadBalancer = var.alb_arn_suffix }
+    }
+  }
+  metric_query {
     id          = "ratio"
-    expression  = "IF(req > ${var.error_ratio_min_requests}, 100 * t4xx / req, 0)"
+    expression  = "IF(req > ${var.error_ratio_min_requests}, 100 * (t4xx + e4xx) / req, 0)"
     label       = "4xx % of requests"
     return_data = true
   }
