@@ -461,7 +461,7 @@ Browser → **Route 53 (latency record + per-region health check) → regional A
 
 #### 10.2 Video visibility
 
-`videos.visibility` ∈ {`public` (default), `unlisted`, `private`}, independent of `status` (the transcode lifecycle). public = feed + search + direct link; unlisted = direct link only (hidden from feed/search); private = owner-only. Enforced in **catalog** (feed/list filter `visibility = public`), **streaming** (private requires `caller == channel_id` before issuing a URL), and **search** (indexes only public). A soft-deleted video (`status = deleted`) is treated as not-found everywhere.
+`videos.visibility` ∈ {`public` (default), `unlisted`, `private`}, independent of `status` (the transcode lifecycle). public = feed + search + direct link; unlisted = direct link only (hidden from feed/search); private = owner-only. Enforced in **catalog** (feed/list filter to `visibility = public`, except that the channel owner also sees their own `unlisted` + `private` videos — `Visibility::is_listable_to`, so an unlisted video stays findable by its owner without being discoverable to anyone who opens the channel page), **streaming** (private requires `caller == channel_id` before issuing a URL), and **search** (indexes only public). A soft-deleted video (`status = deleted`) is treated as not-found everywhere.
 
 #### 10.3 Transcode & delivery (MediaConvert + CloudFront)
 

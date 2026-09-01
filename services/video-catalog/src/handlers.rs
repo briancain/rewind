@@ -55,10 +55,12 @@ pub async fn list_videos(
         repo::list_feed(&state.db).await?
     };
 
-    // Filter out private videos unless the requester is the owner
+    // Hide owner-only videos (private AND unlisted) from everyone but the channel owner. Unlisted is
+    // link-only, so listing it here would make it discoverable by anyone browsing the channel.
     let caller = shared::auth::authenticate(&state.db, &headers).await.ok();
     videos.retain(|v| {
-        v.visibility != crate::models::Visibility::Private || caller.as_ref() == Some(&v.channel_id)
+        v.visibility
+            .is_listable_to(&v.channel_id, caller.as_deref())
     });
 
     Ok(Json(VideoList { videos }))

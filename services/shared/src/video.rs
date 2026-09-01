@@ -60,6 +60,20 @@ pub enum Visibility {
 }
 
 impl Visibility {
+    /// Whether a video with this visibility belongs in a *listing* (feed, channel grid) shown to
+    /// `caller`, given the video's owner. Only `public` is listed to others: `unlisted` means
+    /// link-only, so listing it on the owner's channel page to every visitor would make it
+    /// discoverable and defeat the point — it stays reachable by direct id via `get_video`.
+    /// `caller` is `None` for an unauthenticated request.
+    pub fn is_listable_to(&self, owner_id: &str, caller: Option<&str>) -> bool {
+        match self {
+            Self::Public => true,
+            Self::Unlisted | Self::Private => caller == Some(owner_id),
+        }
+    }
+}
+
+impl Visibility {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Public => "public",
@@ -129,6 +143,29 @@ mod tests {
         assert_eq!(Visibility::Public.as_str(), "public");
         assert_eq!(Visibility::Unlisted.as_str(), "unlisted");
         assert_eq!(Visibility::Private.as_str(), "private");
+    }
+
+    #[test]
+    fn public_is_listable_to_anyone_including_anonymous() {
+        assert!(Visibility::Public.is_listable_to("owner", None));
+        assert!(Visibility::Public.is_listable_to("owner", Some("someone-else")));
+        assert!(Visibility::Public.is_listable_to("owner", Some("owner")));
+    }
+
+    #[test]
+    fn unlisted_is_listable_only_to_the_owner() {
+        // The bug this rule fixes: an unlisted video was listed on the owner's channel page to
+        // every visitor, making a link-only video discoverable.
+        assert!(Visibility::Unlisted.is_listable_to("owner", Some("owner")));
+        assert!(!Visibility::Unlisted.is_listable_to("owner", Some("someone-else")));
+        assert!(!Visibility::Unlisted.is_listable_to("owner", None));
+    }
+
+    #[test]
+    fn private_is_listable_only_to_the_owner() {
+        assert!(Visibility::Private.is_listable_to("owner", Some("owner")));
+        assert!(!Visibility::Private.is_listable_to("owner", Some("someone-else")));
+        assert!(!Visibility::Private.is_listable_to("owner", None));
     }
 
     #[test]

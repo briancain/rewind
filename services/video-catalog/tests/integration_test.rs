@@ -569,6 +569,139 @@ async fn delete_video_owner_only() {
 }
 
 #[tokio::test]
+async fn unlisted_is_listed_only_to_the_owner() {
+    let (app, token) = setup().await;
+
+    // Create a video as the owner, then read back its channel_id (the owner's user id).
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/videos")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {}", token))
+                .body(Body::from(
+                    json!({"title": "Unlisted Listing", "description": "x", "genre": "x", "tags": []})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = body_json(resp).await;
+    let video_id = body["video_id"].as_str().unwrap().to_string();
+    let owner_id = body["channel_id"].as_str().unwrap().to_string();
+
+    // Make it unlisted.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/videos/{}", video_id))
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {}", token))
+                .body(Body::from(json!({"visibility": "unlisted"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(resp.status().is_success());
+
+    let list_contains = |resp_body: &Value, id: &str| -> bool {
+        resp_body["videos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["video_id"].as_str() == Some(id))
+    };
+
+    // Anonymous request to the channel listing must NOT see the unlisted video.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/videos?channel_id={}", owner_id))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let anon = body_json(resp).await;
+    assert!(
+        !list_contains(&anon, &video_id),
+        "unlisted video leaked to an anonymous channel listing"
+    );
+
+    // The owner must still see it (that's how they find it again).
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/videos?channel_id={}", owner_id))
+                .header("authorization", format!("Bearer {}", token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let owner_view = body_json(resp).await;
+    assert!(
+        list_contains(&owner_view, &video_id),
+        "owner cannot see their own unlisted video"
+    );
+
+    // A different signed-in user must NOT see it.
+    std::env::set_var("DYNAMODB_ENDPOINT", "http://localhost:8000");
+    let config = shared::config::ServiceConfig::from_env("video-catalog");
+    let db = shared::dynamo::create_client(&config).await;
+    let other_token = format!("tok-other-{}", uuid::Uuid::new_v4());
+    let mut session = std::collections::HashMap::new();
+    session.insert(
+        "session_token".to_string(),
+        aws_sdk_dynamodb::types::AttributeValue::S(other_token.clone()),
+    );
+    session.insert(
+        "user_id".to_string(),
+        aws_sdk_dynamodb::types::AttributeValue::S(format!("other-{}", uuid::Uuid::new_v4())),
+    );
+    shared::dynamo::put_item(&db, &shared::tables::table("sessions"), session)
+        .await
+        .unwrap();
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/videos?channel_id={}", owner_id))
+                .header("authorization", format!("Bearer {}", other_token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let other_view = body_json(resp).await;
+    assert!(
+        !list_contains(&other_view, &video_id),
+        "unlisted video leaked to another signed-in user"
+    );
+
+    // Direct fetch by id still works — that is what "link-only" means.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/videos/{}", video_id))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn create_video_rejects_empty_title() {
     let (app, token) = setup().await;
     let resp = app
