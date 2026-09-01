@@ -157,12 +157,14 @@ pub async fn get_authenticated_user(
 
 // --- Email ---
 
+// Returns `AppError` rather than `aws_sdk_ses::Error` for the same reason as the dynamo helpers: the
+// SDK error is ~176 bytes and trips `clippy::result_large_err`.
 async fn send_verification_email(
     ses: &aws_sdk_ses::Client,
     from: &str,
     to: &str,
     link: &str,
-) -> Result<(), aws_sdk_ses::Error> {
+) -> Result<(), AppError> {
     ses.send_email()
         .source(from)
         .destination(
@@ -194,7 +196,8 @@ async fn send_verification_email(
                 .build(),
         )
         .send()
-        .await?;
+        .await
+        .map_err(AppError::internal)?;
     Ok(())
 }
 

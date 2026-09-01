@@ -133,7 +133,7 @@ pub async fn run_sweep(
     cw: Option<&CwClient>,
     region: &str,
     threshold: Duration,
-) -> Result<usize, aws_sdk_dynamodb::Error> {
+) -> Result<usize, shared::error::AppError> {
     let items = shared::dynamo::scan_all(db, &shared::tables::table("videos")).await?;
     let stuck = find_stuck(&items, Utc::now(), threshold);
 

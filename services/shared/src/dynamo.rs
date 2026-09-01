@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::config::ServiceConfig;
+use crate::error::AppError;
 
 pub async fn create_client(config: &ServiceConfig) -> Client {
     let shared = crate::aws::base_config().await;
@@ -16,17 +17,22 @@ pub async fn create_client(config: &ServiceConfig) -> Client {
     Client::from_conf(builder.build())
 }
 
+// These helpers return `AppError` rather than `aws_sdk_dynamodb::Error`: the SDK error is ~168 bytes,
+// which bloats every `Result` and trips `clippy::result_large_err`. Each still routes through
+// `From<aws_sdk_dynamodb::Error>` (so `ValidationException` is still classified as a 400, per
+// DESIGN §10.10) — the conversion just happens here instead of at the caller's `?`.
 pub async fn put_item(
     client: &Client,
     table: &str,
     item: HashMap<String, AttributeValue>,
-) -> Result<(), aws_sdk_dynamodb::Error> {
+) -> Result<(), AppError> {
     client
         .put_item()
         .table_name(table)
         .set_item(Some(item))
         .send()
-        .await?;
+        .await
+        .map_err(aws_sdk_dynamodb::Error::from)?;
     Ok(())
 }
 
@@ -34,13 +40,14 @@ pub async fn get_item(
     client: &Client,
     table: &str,
     key: HashMap<String, AttributeValue>,
-) -> Result<Option<HashMap<String, AttributeValue>>, aws_sdk_dynamodb::Error> {
+) -> Result<Option<HashMap<String, AttributeValue>>, AppError> {
     let resp = client
         .get_item()
         .table_name(table)
         .set_key(Some(key))
         .send()
-        .await?;
+        .await
+        .map_err(aws_sdk_dynamodb::Error::from)?;
     Ok(resp.item)
 }
 
@@ -48,13 +55,14 @@ pub async fn delete_item(
     client: &Client,
     table: &str,
     key: HashMap<String, AttributeValue>,
-) -> Result<(), aws_sdk_dynamodb::Error> {
+) -> Result<(), AppError> {
     client
         .delete_item()
         .table_name(table)
         .set_key(Some(key))
         .send()
-        .await?;
+        .await
+        .map_err(aws_sdk_dynamodb::Error::from)?;
     Ok(())
 }
 
@@ -64,7 +72,7 @@ pub async fn query_by_index(
     index: &str,
     key_name: &str,
     key_value: AttributeValue,
-) -> Result<Vec<HashMap<String, AttributeValue>>, aws_sdk_dynamodb::Error> {
+) -> Result<Vec<HashMap<String, AttributeValue>>, AppError> {
     let resp = client
         .query()
         .table_name(table)
@@ -73,7 +81,8 @@ pub async fn query_by_index(
         .expression_attribute_names("#k", key_name)
         .expression_attribute_values(":v", key_value)
         .send()
-        .await?;
+        .await
+        .map_err(aws_sdk_dynamodb::Error::from)?;
     Ok(resp.items.unwrap_or_default())
 }
 
@@ -82,7 +91,7 @@ pub async fn query_by_index(
 pub async fn scan_all(
     client: &Client,
     table: &str,
-) -> Result<Vec<HashMap<String, AttributeValue>>, aws_sdk_dynamodb::Error> {
+) -> Result<Vec<HashMap<String, AttributeValue>>, AppError> {
     let mut items = Vec::new();
     let mut last_key: Option<HashMap<String, AttributeValue>> = None;
 
@@ -92,7 +101,8 @@ pub async fn scan_all(
             .table_name(table)
             .set_exclusive_start_key(last_key.take())
             .send()
-            .await?;
+            .await
+            .map_err(aws_sdk_dynamodb::Error::from)?;
 
         if let Some(batch) = resp.items {
             items.extend(batch);
@@ -133,7 +143,7 @@ pub async fn batch_delete(
     client: &Client,
     table: &str,
     keys: Vec<HashMap<String, AttributeValue>>,
-) -> Result<(), aws_sdk_dynamodb::Error> {
+) -> Result<(), AppError> {
     for chunk in into_batches(keys, BATCH_WRITE_MAX) {
         let mut requests: Vec<WriteRequest> = chunk
             .into_iter()
@@ -155,7 +165,8 @@ pub async fn batch_delete(
                 .batch_write_item()
                 .request_items(table, requests.clone())
                 .send()
-                .await?;
+                .await
+                .map_err(aws_sdk_dynamodb::Error::from)?;
 
             requests = resp
                 .unprocessed_items()
