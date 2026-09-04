@@ -55,6 +55,17 @@ delete.)
 
 ## Deferred (intentional — with rationale)
 
+- [ ] **Log-pipeline heartbeat for the CDN access log.** The `cdn-content-errors` alarm is a metric
+  filter, so it fails *silent* — a broken CloudFront log delivery or a drifted field name makes it stop
+  firing rather than alert. This is the same exposure the application log group's `IncomingLogEvents`
+  heartbeat covers (DESIGN §10.8), and the fix is the same shape: alarm on `AWS/Logs
+  IncomingLogEvents` for `rewind-dev-cdn-access-logs` hitting zero, with
+  `treat_missing_data = breaching`. Deferred because the threshold needs a real baseline first — this
+  distribution's traffic is a bot trickle plus occasional playback, so "zero events" is a plausible
+  quiet period rather than a broken pipeline, and picking a window that doesn't flap needs a few days
+  of observed volume. The metric-based `cdn-5xx-error-rate` alarm is log-independent and still covers
+  the edge in the meantime.
+
 - [ ] **Automated, capped re-drive for stuck transcodes.** Build only *if* the stuck-`processing`
   alarm proves noisy. Additive on the existing detect+alarm sweep: SQS-send IRSA +
   `redrive_attempts`/`last_redrive_at` cap + re-enqueue, partitioned to the raw-owner region.

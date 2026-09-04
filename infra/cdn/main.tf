@@ -313,25 +313,46 @@ resource "aws_cloudfront_distribution" "videos" {
 # --- Allow only this distribution to read each region's videos bucket (OAC) ---
 # Owned here (not in the env) so the env never needs the distribution ARN — keeps the env -> cdn
 # dependency one-directional.
+#
+# `s3:ListBucket` is granted alongside `s3:GetObject` purely so S3 answers a missing key with
+# `404 NoSuchKey` instead of `403 AccessDenied` (it won't confirm non-existence to a principal that
+# can't list). Without it, "object isn't there" and "the OAC grant is broken" are the same status
+# code, which is what makes the `cdn-content-errors` alarm below readable.
+#
+# Not a viewer-reachable enumeration primitive: the behavior's CachingOptimized cache policy and
+# CORS-S3Origin origin request policy both set `QueryStringBehavior = none`, so CloudFront strips
+# `?list-type=2` (and everything else) before signing the origin request.
 resource "aws_s3_bucket_policy" "videos_cloudfront_usw2" {
   bucket = local.primary_bucket_id
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Sid       = "AllowCloudFrontOAC"
-      Effect    = "Allow"
-      Principal = { Service = "cloudfront.amazonaws.com" }
-      Action    = "s3:GetObject"
-      Resource  = "${local.primary_bucket_arn}/*"
-      Condition = {
-        StringEquals = { "AWS:SourceArn" = aws_cloudfront_distribution.videos.arn }
-      }
-    }]
+    Statement = [
+      {
+        Sid       = "AllowCloudFrontOAC"
+        Effect    = "Allow"
+        Principal = { Service = "cloudfront.amazonaws.com" }
+        Action    = "s3:GetObject"
+        Resource  = "${local.primary_bucket_arn}/*"
+        Condition = {
+          StringEquals = { "AWS:SourceArn" = aws_cloudfront_distribution.videos.arn }
+        }
+      },
+      {
+        Sid       = "AllowCloudFrontListForNotFound"
+        Effect    = "Allow"
+        Principal = { Service = "cloudfront.amazonaws.com" }
+        Action    = "s3:ListBucket"
+        Resource  = local.primary_bucket_arn
+        Condition = {
+          StringEquals = { "AWS:SourceArn" = aws_cloudfront_distribution.videos.arn }
+        }
+      },
+    ]
   })
 }
 
-# Same grant for the secondary region's videos bucket (only when the origin group is enabled).
+# Same grants for the secondary region's videos bucket (only when the origin group is enabled).
 resource "aws_s3_bucket_policy" "videos_cloudfront_secondary" {
   count    = local.secondary_enabled ? 1 : 0
   provider = aws.secondary
@@ -339,16 +360,28 @@ resource "aws_s3_bucket_policy" "videos_cloudfront_secondary" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Sid       = "AllowCloudFrontOAC"
-      Effect    = "Allow"
-      Principal = { Service = "cloudfront.amazonaws.com" }
-      Action    = "s3:GetObject"
-      Resource  = "${local.secondary_bucket_arn}/*"
-      Condition = {
-        StringEquals = { "AWS:SourceArn" = aws_cloudfront_distribution.videos.arn }
-      }
-    }]
+    Statement = [
+      {
+        Sid       = "AllowCloudFrontOAC"
+        Effect    = "Allow"
+        Principal = { Service = "cloudfront.amazonaws.com" }
+        Action    = "s3:GetObject"
+        Resource  = "${local.secondary_bucket_arn}/*"
+        Condition = {
+          StringEquals = { "AWS:SourceArn" = aws_cloudfront_distribution.videos.arn }
+        }
+      },
+      {
+        Sid       = "AllowCloudFrontListForNotFound"
+        Effect    = "Allow"
+        Principal = { Service = "cloudfront.amazonaws.com" }
+        Action    = "s3:ListBucket"
+        Resource  = local.secondary_bucket_arn
+        Condition = {
+          StringEquals = { "AWS:SourceArn" = aws_cloudfront_distribution.videos.arn }
+        }
+      },
+    ]
   })
 }
 
@@ -389,25 +422,102 @@ variable "cloudfront_5xx_error_rate_threshold" {
   default     = 5
 }
 
-variable "cloudfront_total_error_rate_threshold" {
-  description = "CloudFront TotalErrorRate (%, 4xx+5xx) over 5 min above which the alarm fires. Higher than the 5xx threshold since some 4xx (404s during origin-group failover) are expected."
-  type        = number
-  default     = 25
-}
-
 variable "cloudfront_min_requests" {
-  description = "Minimum CloudFront requests in a 5-min period before the error-rate alarms evaluate. Below this the distribution is effectively idle and a per-request percentage is meaningless (a single 404 on 2 requests = 50%). Gates out low-traffic false positives on this demo; real playback generates far more requests per window."
+  description = "Minimum CloudFront requests in a 5-min period before the 5xx error-rate alarm evaluates. Below this the distribution is effectively idle and a per-request percentage is meaningless (a single error on 2 requests = 50%). Gates out low-traffic false positives on this demo; real playback generates far more requests per window."
   type        = number
   default     = 50
 }
 
+variable "cdn_log_retention_days" {
+  description = "Retention for the CloudFront access-log group. Short by design — the log group is for request attribution during an investigation, not an archive (matches the WAF request-log retention)."
+  type        = number
+  default     = 14
+}
+
+variable "cdn_content_error_threshold" {
+  description = "Errors (4xx+5xx) per 5 min on content paths (/hls/, /mp4/, /thumbnails/) above which the content-delivery alarm fires. An absolute count, not a rate — see the alarm's comment."
+  type        = number
+  default     = 10
+}
+
+# --- Standard logging (v2) -> CloudWatch Logs, in us-east-1 -------------------------------------
+# CloudFront was the one request path with alarms but no attribution: `AWS/CloudFront` metrics say an
+# error rate moved, never which URL or which IP. Same gap WAF request logging closed for the ALB
+# (DESIGN §10.8), same answer — log every request, not a sample.
+#
+# CloudWatch Logs rather than S3 because a metric filter can read it, which the content-error alarm
+# below needs. Retention is short to bound cost, matching the WAF log group.
+#
+# Standard logging v2 goes through the CloudWatch Logs delivery API (source -> destination ->
+# delivery), not the distribution's legacy `logging_config`. CloudFront is global, so all three
+# objects and the log group live in us-east-1.
+resource "aws_cloudwatch_log_group" "cdn_access" {
+  provider = aws.us_east_1
+  # No "/"-style path: CloudFront restricts the delivery-destination log group name to [\w-].
+  name              = "rewind-${var.environment}-cdn-access-logs"
+  retention_in_days = var.cdn_log_retention_days
+}
+
+resource "aws_cloudwatch_log_delivery_source" "cdn_access" {
+  provider     = aws.us_east_1
+  name         = "rewind-${var.environment}-cdn-access-logs"
+  log_type     = "ACCESS_LOGS"
+  resource_arn = aws_cloudfront_distribution.videos.arn
+}
+
+resource "aws_cloudwatch_log_delivery_destination" "cdn_access" {
+  provider      = aws.us_east_1
+  name          = "rewind-${var.environment}-cdn-access-logs-cwl"
+  output_format = "json"
+
+  delivery_destination_configuration {
+    destination_resource_arn = aws_cloudwatch_log_group.cdn_access.arn
+  }
+}
+
+resource "aws_cloudwatch_log_delivery" "cdn_access" {
+  provider                 = aws.us_east_1
+  delivery_source_name     = aws_cloudwatch_log_delivery_source.cdn_access.name
+  delivery_destination_arn = aws_cloudwatch_log_delivery_destination.cdn_access.arn
+
+  # Attribution fields only — who asked for what, and what the edge/origin did about it.
+  # Omitted on purpose:
+  #   - `cs(Cookie)`: a session bearer token must not be replayable out of a log group (same reason
+  #     the WAF log redacts `cookie`). Cookie logging also needs a distribution-level opt-in.
+  #   - `cs-uri-query`: nothing here signs via query string today (private video is a presigned MP4
+  #     straight from S3, never through CloudFront), but the deferred signed-URL work would put
+  #     `Signature` / `Key-Pair-Id` in it. `cs-uri-stem` carries the attribution signal alone.
+  record_fields = [
+    "date",
+    "time",
+    "c-ip",
+    "c-country",
+    "cs-method",
+    "cs-uri-stem",
+    "sc-status",
+    "sc-bytes",
+    "time-taken",
+    "x-edge-location",
+    "x-edge-result-type",
+    "x-edge-detailed-result-type",
+    "x-edge-response-result-type",
+    "x-edge-request-id",
+    "x-host-header",
+    "cs-protocol",
+    "cs(Referer)",
+    "cs(User-Agent)",
+  ]
+}
+
 # The single biggest playback blind spot: video bytes (HLS/MP4/thumbnails) reach viewers via this
 # distribution, not the ALB, so an edge/origin 5xx is invisible to every ALB/per-service alarm.
-# 5xxErrorRate + TotalErrorRate are default (free) CloudFront metrics; dimension Region = "Global".
-# Both are GATED on request volume via metric math (IF Requests >= cloudfront_min_requests) — a
-# percentage over 1-2 requests is meaningless and produced a false page during a deploy (one 404 on
-# two requests = 50%). (OriginLatency would require the paid additional-metrics monitoring
-# subscription — omitted, matching the project's cost stance on paid CloudWatch/WAF features.)
+# 5xxErrorRate is a default (free) CloudFront metric; dimension Region = "Global". It is GATED on
+# request volume via metric math (IF Requests >= cloudfront_min_requests) — a percentage over 1-2
+# requests is meaningless and produced a false page during a deploy (one error on two requests = 50%).
+# (OriginLatency would require the paid additional-metrics monitoring subscription — omitted, matching
+# the project's cost stance on paid CloudWatch/WAF features.)
+#
+# Kept metric-based on purpose: it still fires if the access-log delivery above breaks.
 resource "aws_cloudwatch_metric_alarm" "cloudfront_5xx" {
   provider            = aws.us_east_1
   alarm_name          = "rewind-${var.environment}-cdn-5xx-error-rate"
@@ -446,42 +556,58 @@ resource "aws_cloudwatch_metric_alarm" "cloudfront_5xx" {
   }
 }
 
-resource "aws_cloudwatch_metric_alarm" "cloudfront_total_error" {
+# --- Broad content-delivery failure, measured on CONTENT paths only -----------------------------
+# Replaces an alarm on CloudFront `TotalErrorRate` (4xx+5xx as a percent of requests), which is not a
+# usable signal here:
+#   - `cdn.<domain>` is discoverable from its ACM cert in Certificate Transparency, so it takes a
+#     constant trickle of internet scanning. Every probe for a key that never existed is a 4xx.
+#   - There is no steady viewer base to dilute them: the 4xx rate sat at 97-99% every day for weeks
+#     on ~150-200 requests/day while real playback served 200s throughout.
+# The `>= cloudfront_min_requests` gate only suppressed that. Any sweep putting 50+ requests in one
+# window un-suppressed a rate already pinned near 100% — how this alarm fired twice, both times
+# reporting "broad content-delivery failure" with every video playing normally.
+#
+# No pure-metric gate fixes it, because `TotalErrorRate` can't tell a probe for a key that never
+# existed from a failing request for a real video. Gating on successful traffic would be worse: a
+# total origin/OAC break drives successes to zero, suppressing the outage the alarm exists for.
+#
+# So: an absolute count of errors on the three prefixes this distribution serves. Baseline-independent
+# (a `/.env` probe contributes nothing) and it still catches the broad failure — a broken OAC/bucket
+# policy or a missing-output transcode regression turns every content request into a 4xx.
+resource "aws_cloudwatch_log_metric_filter" "cdn_content_errors" {
+  provider       = aws.us_east_1
+  name           = "rewind-${var.environment}-cdn-content-errors"
+  log_group_name = aws_cloudwatch_log_group.cdn_access.name
+
+  # `sc-status` and `cs-uri-stem` arrive as JSON strings, hence prefix wildcards over a numeric
+  # comparison. Hyphens are valid in a JSON property selector.
+  pattern = "{ ($.sc-status = 4* || $.sc-status = 5*) && ($.cs-uri-stem = \"/hls/*\" || $.cs-uri-stem = \"/mp4/*\" || $.cs-uri-stem = \"/thumbnails/*\") }"
+
+  metric_transformation {
+    name      = "ContentPathErrors"
+    namespace = "Rewind/CDN"
+    value     = "1"
+    # Emit 0 on non-matching records so the metric stays continuous while logs flow and the alarm
+    # self-clears instead of going missing-data.
+    default_value = "0"
+    unit          = "Count"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "cdn_content_errors" {
   provider            = aws.us_east_1
-  alarm_name          = "rewind-${var.environment}-cdn-total-error-rate"
+  alarm_name          = "rewind-${var.environment}-cdn-content-errors"
   comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  threshold           = var.cloudfront_total_error_rate_threshold
-  alarm_description   = "CloudFront total error rate > ${var.cloudfront_total_error_rate_threshold}% (4xx+5xx, with >= ${var.cloudfront_min_requests} req/5min) — broad content-delivery failure"
+  evaluation_periods  = 2
+  datapoints_to_alarm = 2
+  metric_name         = aws_cloudwatch_log_metric_filter.cdn_content_errors.metric_transformation[0].name
+  namespace           = aws_cloudwatch_log_metric_filter.cdn_content_errors.metric_transformation[0].namespace
+  period              = 300
+  statistic           = "Sum"
+  threshold           = var.cdn_content_error_threshold
+  alarm_description   = "More than ${var.cdn_content_error_threshold} errors per 5 min on content paths (/hls/, /mp4/, /thumbnails/) at cdn.${local.domain} for 10 min — video delivery is failing for viewers"
   alarm_actions       = [aws_sns_topic.global_alerts.arn]
   treat_missing_data  = "notBreaching"
-
-  metric_query {
-    id          = "gated"
-    expression  = "IF(reqs >= ${var.cloudfront_min_requests}, rate, 0)"
-    label       = "TotalErrorRate (gated on >= ${var.cloudfront_min_requests} req/5min)"
-    return_data = true
-  }
-  metric_query {
-    id = "rate"
-    metric {
-      metric_name = "TotalErrorRate"
-      namespace   = "AWS/CloudFront"
-      period      = 300
-      stat        = "Average"
-      dimensions  = { DistributionId = aws_cloudfront_distribution.videos.id, Region = "Global" }
-    }
-  }
-  metric_query {
-    id = "reqs"
-    metric {
-      metric_name = "Requests"
-      namespace   = "AWS/CloudFront"
-      period      = 300
-      stat        = "Sum"
-      dimensions  = { DistributionId = aws_cloudfront_distribution.videos.id, Region = "Global" }
-    }
-  }
 }
 
 # --- Route 53 health-check alarms (HealthCheckStatus is global, published only in us-east-1) ---
@@ -534,4 +660,9 @@ output "cdn_domain" {
 
 output "distribution_id" {
   value = aws_cloudfront_distribution.videos.id
+}
+
+output "cdn_access_log_group" {
+  description = "CloudWatch Logs group (us-east-1) carrying this distribution's access logs — the starting point for CDN request attribution."
+  value       = aws_cloudwatch_log_group.cdn_access.name
 }
