@@ -33,16 +33,16 @@ variable "auth_rate_limit" {
 }
 
 variable "scanner_signature_uri_patterns" {
-  description = "Regexes matched against the lowercased URI path by the scanner-signature rule; WAF allows at most 10 (currently full). Every entry must be a stack this platform does not run (PHP, ASP/JSP, WordPress, Spring actuator) or a file type it never serves (dotfiles, backups, editor swap files, config/log files), so a match is definitionally hostile and there is no legitimate population to false-positive on. Rewind serves only extensionless API/page routes plus /_next static assets and a handful of images."
+  description = "Regexes matched against the lowercased URI path by the scanner-signature rule; WAF allows at most 10 (9 used). Every entry must be a stack this platform does not run (PHP, ASP/JSP, WordPress, Spring actuator, Livewire) or a file type it never serves (dotfiles, backups, editor swap files, config/log files), so a match is definitionally hostile and there is no legitimate population to false-positive on. Rewind serves only extensionless API/page routes plus /_next static assets and a handful of images. Generic auth/admin paths (/admin, /signin, /signup, /dashboard, /auth/callback) are deliberately EXCLUDED even though scanners probe them heavily: the same sweep also probes the real /login, /register and /account, and /admin is a planned route (see the content-moderation item in TASKS.md), so they are not definitionally hostile."
   type        = list(string)
   default = [
-    # Stacks this platform doesn't run.
+    # Stacks this platform doesn't run. The CMS pattern covers both the classic /wp-* probes
+    # (/wp-login.php, /wp-json/...) and the bare directory sweeps (/wp, /wordpress, /blog, /wp/v2/*).
     "\\.(php|aspx?|jsp|cgi)",
-    "/wp-",
-    "/cgi-bin/",
-    "/phpmyadmin",
-    "/vendor/",
+    "/(wp|wordpress|blog)(/|-|$)",
+    "/(cgi-bin|phpmyadmin|vendor)(/|$)",
     "/actuator",
+    "/livewire",
     # File types this platform never serves.
     "/\\.(git|svn|env|ssh|aws)",
     "\\.(ini|ya?ml|conf|cfg|inc|properties|toml|log)",
