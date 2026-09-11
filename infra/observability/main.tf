@@ -384,8 +384,9 @@ locals {
         }
       },
       # Edge errors + WAF blocks diagnostic — the corroborating inputs to the request-flood-harmful
-      # composite and the error-ratio / vuln-scan alarms. A real attack shows here (4xx/5xx and blocks
-      # climb together); a flash crowd spikes volume with these flat.
+      # composite and the 5xx error-ratio alarm. A real attack shows here (5xx and blocks climb
+      # together); a flash crowd spikes volume with these flat; a harmless scan moves 4xx and blocks
+      # only, which is why 4xx alone no longer alarms.
       {
         type   = "metric"
         x      = 12
@@ -404,9 +405,11 @@ locals {
           view = "timeSeries"
         }
       },
-      # Attribution row for the error-ratio-4xx alarm, which is ALB-wide and so can't say WHICH
-      # service is failing. Frontend-only 4xx reads as a scan; identity/catalog 4xx reads as a
-      # credential attack or a broken client contract.
+      # ALB-wide 4xx by target group. Pure diagnostic — 4xx deliberately has no alarm in either shape
+      # (see infra/modules/observability). Read it to separate the populations: frontend-only 4xx is a
+      # path-probing scan (ignorable); identity/catalog 4xx is a credential attack or a broken client
+      # contract, which auth-4xx-spike and feed-4xx-spike do alarm on. The "ELB 4xx" line is WAF 403s —
+      # never counted in RequestCount, the asymmetry that broke the old 4xx ratio alarm.
       {
         type   = "metric"
         x      = 0
@@ -423,9 +426,11 @@ locals {
           view = "timeSeries"
         }
       },
-      # Scanner probing (the WAF scanner-signature Count rule) alongside the two rate-limit rules'
-      # blocks. Deliberately dashboard-only: probes run at a near-constant background rate, so an
-      # alarm on them would ticket daily without anything being broken.
+      # Scanner probing — the WAF scanner-signature Count rule plus the app 404s those probes generate,
+      # alongside the rate-limit rules' blocks. Dashboard-only by design: probes are a near-constant
+      # background rate, so alarming would ticket daily with nothing broken. The two lines are
+      # complementary — WAF sees only pattern-matching probes (~53% of the 2026-09-11 scan), the 404 line
+      # sees every probe that reached the app but names no source.
       {
         type   = "metric"
         x      = 12
@@ -433,10 +438,11 @@ locals {
         width  = 12
         height = 6
         properties = {
-          title  = "Scanner Probes & Rate-Limit Blocks (diagnostic)"
+          title  = "Scanner Probes, 404s & Rate-Limit Blocks (diagnostic)"
           region = r
           metrics = [
             ["AWS/WAFV2", "CountedRequests", "WebACL", "${var.name}-alb", "Region", r, "Rule", "${var.name}-scanner-signature", { stat = "Sum", period = 300, label = "scanner-signature probes" }],
+            ["${var.name}/CustomerExperience", "vuln-scan-404", { stat = "Sum", period = 300, label = "app-wide 404s" }],
             ["AWS/WAFV2", "BlockedRequests", "WebACL", "${var.name}-alb", "Region", r, "Rule", "${var.name}-rate-limit", { stat = "Sum", period = 300, label = "rate-limit blocks" }],
             ["AWS/WAFV2", "BlockedRequests", "WebACL", "${var.name}-alb", "Region", r, "Rule", "${var.name}-auth-rate-limit", { stat = "Sum", period = 300, label = "auth rate-limit blocks" }],
           ]

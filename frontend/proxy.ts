@@ -10,8 +10,8 @@ import {
 //
 // Logs one structured line per request that will 404, giving the frontend a server-side 404 signal
 // it previously had none of: `instrumentation.ts`'s onRequestError only fires for thrown errors, so
-// path-probing scans were invisible to CloudWatch and the `vuln-scan-404` alarm never fired through
-// ~8k probes in 14 days.
+// path-probing scans were invisible to CloudWatch entirely. Feeds the `vuln-scan-404` metric, which is
+// a dashboard diagnostic — no alarm (see infra/modules/observability).
 //
 // The check is a route-table lookup rather than an observed status because Proxy runs BEFORE routing.
 // The alternative — logging from `app/not-found.tsx` — does not work: it is an RSC boundary fallback

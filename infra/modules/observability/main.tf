@@ -140,33 +140,27 @@ variable "playback_client_errors_threshold" {
   default     = 10
 }
 
-# --- Attack-detection thresholds (see the request-flood-harmful composite + error-ratio + vuln-scan
-# alarms). These detect DDoS / scans by HARM and SIGNATURE, not by raw request volume — volume alone
-# can't separate an attack from a flash crowd, which is why the raw RequestCount anomaly alarm is a
-# silent input to a composite rather than a standalone alert. ---
+# --- Attack-detection thresholds (see the request-flood-harmful composite + the 5xx error ratio).
+# Attacks are detected by HARM, not by volume and not by 4xx.
+#
+# There is deliberately NO app-wide 4xx alarm, in either shape. Path probing is constant background
+# radiation that costs us nothing: the 2026-09-11 scan served 873 probes from one IP with zero 5xx and
+# p95 flat at 4-6ms. An absolute 404 count fires on the scanner's size, not our health; a 4xx ratio is
+# worse, because on a ~150 req/5min health-check baseline one scanner is instantly "most of traffic"
+# (measured 65% and 56% vs. a 40% threshold) — the trap DESIGN §10.8 already documented for CloudFront
+# TotalErrorRate. Both metrics are dashboard diagnostics instead. Harm is covered by the 5xx, latency,
+# composite and canary alarms; credential guessing by auth-4xx-spike. ---
 
 variable "error_ratio_min_requests" {
-  description = "Volume floor for the error-ratio alarms: RequestCount (Sum/5min) must exceed this before the 5xx/4xx ratio alarms evaluate, so a handful of errors against a near-idle baseline (mostly health checks) can't peg the ratio to 100% and fire. ~300/5min ≈ 1 req/s, just above the health-check + hourly-canary floor."
+  description = "Volume floor for the 5xx error-ratio alarm: total requests (Sum/5min) must exceed this before the ratio evaluates, so a couple of errors against a near-idle baseline can't read as 100%. ~300/5min ≈ 1 req/s, just above the health-check + hourly-canary floor. 'Total' is RequestCount + ELB-generated 5xx — see that alarm for why."
   type        = number
   default     = 300
 }
 
 variable "error_ratio_5xx_threshold_pct" {
-  description = "5xx responses as a PERCENT of total ALB requests ((target + ELB 5xx) / RequestCount, per 5 min) above which the error-ratio alarm fires, once past error_ratio_min_requests. Baseline-independent: unlike a raw count or a volume anomaly, a ratio means the same thing at 150 or 1.5M req/5min — a real fraction of traffic is failing (a flood degrading the service, a bad deploy). Distinct from the absolute alb-5xx-spike alarm, which fires on count regardless of load."
+  description = "5xx as a PERCENT of total ALB requests ((target + ELB 5xx) / (RequestCount + ELB 5xx), per 5 min) above which the error-ratio alarm fires, once past error_ratio_min_requests. Baseline-independent: a ratio means the same thing at 150 or 1.5M req/5min — a real fraction of traffic is failing (a flood degrading the service, a bad deploy). Distinct from the absolute alb-5xx-spike alarm, which fires on count regardless of load."
   type        = number
   default     = 5
-}
-
-variable "error_ratio_4xx_threshold_pct" {
-  description = "4xx responses as a PERCENT of total ALB requests (per 5 min) above which the alarm fires, once past error_ratio_min_requests. A coarse, scale-free abuse/scan backstop: a vuln-scan's wall of 404s to nonexistent paths drives the 4xx fraction up. Kept high because ALB 4xx also counts legitimate 401/403/404 (unauth calls before login, missing videos); the precise path-probing signal is the app-wide vuln-scan-404 alarm. Fires only when the MAJORITY of edge traffic is failing."
-  type        = number
-  default     = 40
-}
-
-variable "vuln_scan_404_threshold" {
-  description = "App-wide 404s (Sum/5min, across the Rust services + frontend) above which the vuln-scan alarm fires. A path-probing scanner (/.env, /wp-login.php, /.git/config, …) generates a burst of 404s that the default-allow WAF managed rules often DON'T block (they match known exploit signatures, not merely-nonexistent paths). Well above the handful of legitimate 404s (missing/deleted videos) normal use produces."
-  type        = number
-  default     = 100
 }
 
 variable "log_group_prefix" {
@@ -407,10 +401,11 @@ resource "aws_cloudwatch_log_metric_filter" "frontend_playback_errors" {
   }
 }
 
-# App-wide 404s -> the vuln-scan-404 metric (see the vuln_scan_404 alarm). Two filters feed one metric
-# because the Rust services and the Next.js frontend log status at different JSON paths
-# ($.log_processed.fields.status vs the frontend's flat $.log_processed.status). Legitimate 404s
-# (missing / deleted videos) sit far below the alarm threshold, so no exclusion list is needed.
+# App-wide 404s -> the vuln-scan-404 metric. Two filters feed one metric because the Rust services and
+# the Next.js frontend log status at different JSON paths ($.log_processed.fields.status vs the
+# frontend's flat $.log_processed.status). DIAGNOSTIC ONLY — nothing alarms on this (see below); it is
+# graphed in infra/observability. The name is now a slight misnomer: it counts all app 404s, of which
+# the legitimate share (missing / deleted videos) is small.
 resource "aws_cloudwatch_log_metric_filter" "service_404" {
   name           = "${var.name}-service-404"
   log_group_name = var.log_group_prefix
@@ -585,11 +580,12 @@ resource "aws_cloudwatch_metric_alarm" "waf_auth_rate_limit_blocking" {
 # identically to an L7 flood, so alerting on volume alone pages on your best days as loudly as on
 # attacks. It was also structurally noisy here: the band trains on a near-idle baseline (~150 req/5min,
 # almost all Route 53 health checks), so even a couple of real browser sessions — chatty SPA + per-
-# subdomain CORS preflights — cross it. Attacks are instead detected by HARM and SIGNATURE: the
-# composite (volume anomaly AND 5xx/latency/edge-rate-limiting), the baseline-independent error-RATIO
-# alarms, and the app-wide vuln-scan-404 alarm. The band width stays 5 (vs. CloudWatch-default 3): it
-# only needs to be a coarse "is volume unusual" gate for the composite, and 5 keeps the gate from being
-# tripped by every browsing session. Pair with the WAF request logs to see one-source-vs-distributed.
+# subdomain CORS preflights — cross it. Attacks are detected by HARM instead: the composite (volume
+# anomaly AND 5xx/latency/edge-rate-limiting) and the 5xx error ratio. "Harm" excludes 4xx — a scan
+# serving nothing but 404s isn't harm, which is why the two 4xx alarms once listed here are gone. The
+# band width stays 5 (vs. CloudWatch-default 3): it only needs to be a coarse "is volume unusual" gate
+# for the composite, and 5 keeps the gate from being tripped by every browsing session. Pair with the
+# WAF request logs to see one-source-vs-distributed.
 resource "aws_cloudwatch_metric_alarm" "alb_request_flood" {
   alarm_name          = "${var.name}-alb-request-flood"
   comparison_operator = "GreaterThanUpperThreshold"
@@ -647,16 +643,24 @@ resource "aws_cloudwatch_composite_alarm" "request_flood_harmful" {
 }
 
 # Baseline-independent 5xx error RATIO. The absolute alb-5xx-spike alarm fires on count; this fires on
-# the FRACTION of requests failing, so it means "a real proportion of traffic is broken" at ANY scale
-# (unchanged if this became a high-traffic platform). Guarded by a volume floor so a couple of 5xx
-# against a near-idle baseline can't read as 100%. Metric math: percent = 100*(target+ELB 5xx)/total.
+# the FRACTION of requests failing, so it means the same thing at any scale. Volume floor keeps a couple
+# of 5xx on an idle baseline from reading as 100%.
+#
+# Denominator is RequestCount + ELB 5xx, not RequestCount alone: RequestCount excludes requests
+# "rejected before a target is chosen", which is exactly what a no-healthy-host 503 is. So it deflates
+# precisely when the ALB is failing requests itself — numerator up, denominator down, floor gating it to
+# zero. (Measured on the 2026-09-11 scan via the 4xx twin of this bug: ELB 4xx == WAF blocks, 333 of 333,
+# hiding 345 errors behind a RequestCount of 280.)
+#
+# Still not a region-down detector: at ~150 req/5min a total outage stays under the floor. That case is
+# owned by alb-elb-5xx (absolute, page topic).
 resource "aws_cloudwatch_metric_alarm" "error_ratio_5xx" {
   alarm_name          = "${var.name}-error-ratio-5xx"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 3
   datapoints_to_alarm = 2
   threshold           = var.error_ratio_5xx_threshold_pct
-  alarm_description   = "ALB 5xx (target + ELB) exceeded ${var.error_ratio_5xx_threshold_pct}% of requests for 2 of 3 periods (above ${var.error_ratio_min_requests} req/5min) — a real fraction of traffic is failing"
+  alarm_description   = "ALB 5xx (target + ELB) exceeded ${var.error_ratio_5xx_threshold_pct}% of requests for 2 of 3 periods (above ${var.error_ratio_min_requests} req/5min incl. edge-rejected) — a real fraction of traffic is failing"
   alarm_actions       = [local.ticket_topic_arn]
   treat_missing_data  = "notBreaching"
 
@@ -694,8 +698,14 @@ resource "aws_cloudwatch_metric_alarm" "error_ratio_5xx" {
     }
   }
   metric_query {
+    id          = "total"
+    expression  = "req + e5xx"
+    label       = "requests incl. edge-rejected"
+    return_data = false
+  }
+  metric_query {
     id          = "ratio"
-    expression  = "IF(req > ${var.error_ratio_min_requests}, 100 * (t5xx + e5xx) / req, 0)"
+    expression  = "IF(total > ${var.error_ratio_min_requests}, 100 * (t5xx + e5xx) / total, 0)"
     label       = "5xx % of requests"
     return_data = true
   }
@@ -703,85 +713,10 @@ resource "aws_cloudwatch_metric_alarm" "error_ratio_5xx" {
   tags = var.tags
 }
 
-# Baseline-independent 4xx error RATIO — a coarse, scale-free abuse/scan backstop (see
-# error_ratio_4xx_threshold_pct). Precise path-probing detection is the vuln-scan-404 alarm below;
-# this catches the broader "most of our edge traffic is failing" shape (mass scan / broken contract).
-# Counts target AND ELB-generated 4xx (mirroring the 5xx sibling): a WAF 403 or an ALB-rejected
-# request never reaches a pod, so blocking abuse at the edge would otherwise zero this numerator.
-resource "aws_cloudwatch_metric_alarm" "error_ratio_4xx" {
-  alarm_name          = "${var.name}-error-ratio-4xx"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 3
-  datapoints_to_alarm = 2
-  threshold           = var.error_ratio_4xx_threshold_pct
-  alarm_description   = "ALB 4xx exceeded ${var.error_ratio_4xx_threshold_pct}% of requests for 2 of 3 periods (above ${var.error_ratio_min_requests} req/5min) — the majority of edge traffic is failing (mass scan or broken client contract)"
-  alarm_actions       = [local.ticket_topic_arn]
-  treat_missing_data  = "notBreaching"
-
-  metric_query {
-    id          = "req"
-    return_data = false
-    metric {
-      metric_name = "RequestCount"
-      namespace   = "AWS/ApplicationELB"
-      period      = 300
-      stat        = "Sum"
-      dimensions  = { LoadBalancer = var.alb_arn_suffix }
-    }
-  }
-  metric_query {
-    id          = "t4xx"
-    return_data = false
-    metric {
-      metric_name = "HTTPCode_Target_4XX_Count"
-      namespace   = "AWS/ApplicationELB"
-      period      = 300
-      stat        = "Sum"
-      dimensions  = { LoadBalancer = var.alb_arn_suffix }
-    }
-  }
-  metric_query {
-    id          = "e4xx"
-    return_data = false
-    metric {
-      metric_name = "HTTPCode_ELB_4XX_Count"
-      namespace   = "AWS/ApplicationELB"
-      period      = 300
-      stat        = "Sum"
-      dimensions  = { LoadBalancer = var.alb_arn_suffix }
-    }
-  }
-  metric_query {
-    id          = "ratio"
-    expression  = "IF(req > ${var.error_ratio_min_requests}, 100 * (t4xx + e4xx) / req, 0)"
-    label       = "4xx % of requests"
-    return_data = true
-  }
-
-  tags = var.tags
-}
-
-# Vulnerability-scan / path-probing detector. A scanner sweeping for nonexistent paths generates a
-# burst of 404s that the default-allow WAF managed rules frequently DON'T block (they match known
-# exploit signatures, not merely-nonexistent paths), so it is invisible to the WAF block alarms and —
-# being modest-volume — to the request-flood anomaly. Keys on the app-wide 404 metric (fed by both the
-# Rust-service and frontend log filters). Sustained (2 of 3) to ride out a lone 404 blip.
-resource "aws_cloudwatch_metric_alarm" "vuln_scan_404" {
-  alarm_name          = "${var.name}-vuln-scan-404"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 3
-  datapoints_to_alarm = 2
-  metric_name         = "vuln-scan-404"
-  namespace           = "${var.name}/CustomerExperience"
-  period              = 300
-  statistic           = "Sum"
-  threshold           = var.vuln_scan_404_threshold
-  alarm_description   = "App-wide 404s > ${var.vuln_scan_404_threshold}/5min for 2 of 3 periods — likely a path-probing vulnerability scan. Check the WAF request logs for the source IP and the URIs being probed"
-  alarm_actions       = [local.ticket_topic_arn]
-  treat_missing_data  = "notBreaching"
-
-  tags = var.tags
-}
+# No 4xx error-ratio alarm and no app-wide 404 alarm. Both existed; both were removed after the
+# 2026-09-11 scan fired the 404 alarm twice with no impact and no operator action. Reasoning is in the
+# attack-detection threshold block at the top of this file. Both metrics live on as dashboard
+# diagnostics; scan attribution is already served three ways (DESIGN §10.8).
 
 resource "aws_cloudwatch_metric_alarm" "sqs_age" {
   alarm_name          = "${var.name}-transcode-pipeline-stuck"
