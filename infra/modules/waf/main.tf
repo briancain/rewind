@@ -33,16 +33,21 @@ variable "auth_rate_limit" {
 }
 
 variable "scanner_signature_uri_patterns" {
-  description = "Regexes matched against the lowercased URI path by the scanner-signature rule; WAF allows at most 10. Every entry must be a stack this platform does not run (PHP, ASP/JSP, WordPress, dotfiles, Spring actuator), so a match is definitionally hostile and there is no legitimate population to false-positive on."
+  description = "Regexes matched against the lowercased URI path by the scanner-signature rule; WAF allows at most 10 (currently full). Every entry must be a stack this platform does not run (PHP, ASP/JSP, WordPress, Spring actuator) or a file type it never serves (dotfiles, backups, editor swap files, config/log files), so a match is definitionally hostile and there is no legitimate population to false-positive on. Rewind serves only extensionless API/page routes plus /_next static assets and a handful of images."
   type        = list(string)
   default = [
+    # Stacks this platform doesn't run.
     "\\.(php|aspx?|jsp|cgi)",
-    "/\\.(git|svn|env|ssh|aws)",
     "/wp-",
     "/cgi-bin/",
     "/phpmyadmin",
     "/vendor/",
     "/actuator",
+    # File types this platform never serves.
+    "/\\.(git|svn|env|ssh|aws)",
+    "\\.(ini|ya?ml|conf|cfg|inc|properties|toml|log)",
+    "\\.(bak|backup|save|old|orig|copy|swp|swo|sql|dump|rar|tgz)",
+    "(~|\\.tmp|\\.temp)(/|$|\\.)",
   ]
 
   validation {
