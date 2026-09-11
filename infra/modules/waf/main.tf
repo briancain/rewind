@@ -5,7 +5,10 @@
 #
 # Default action is allow; the rules below block abusive/known-bad traffic. The dedicated paid
 # AWSManagedRulesBotControlRuleSet is intentionally NOT included (cost vs. value for an invite-only
-# demo); rules 2-4 are free AWS managed groups and the rate-based rule covers volumetric abuse.
+# demo); rules 2-4 are free AWS managed groups and the rate-based rules cover volumetric abuse.
+#
+# Rule order matters: BLOCK terminates evaluation, so any COUNT-only rule must precede the blocking
+# rules to see all traffic.
 
 variable "name" {
   description = "Region-free resource name prefix (e.g. rewind-dev). REGIONAL WAF names may repeat across regions."
@@ -76,10 +79,47 @@ resource "aws_wafv2_web_acl" "this" {
     allow {}
   }
 
+  # 0. Scanner signature — COUNT only, for dashboard attribution of scan traffic.
+  #
+  # Must run before the blocking rules. COUNT doesn't terminate but BLOCK does, so a request stopped
+  # earlier is never evaluated here — placed last, this counts only the probes the blocking rules let
+  # through. Going first changes no blocking outcome.
+  #
+  # Not promoted to block{}: that would also block authorized DAST scanners.
+  rule {
+    name     = "scanner-signature"
+    priority = 0
+
+    action {
+      count {}
+    }
+
+    statement {
+      regex_pattern_set_reference_statement {
+        arn = aws_wafv2_regex_pattern_set.scanner_signature.arn
+
+        field_to_match {
+          uri_path {}
+        }
+
+        text_transformation {
+          priority = 0
+          type     = "LOWERCASE"
+        }
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "${var.name}-scanner-signature"
+      sampled_requests_enabled   = true
+    }
+  }
+
   # 1. Rate limiting — block a source IP exceeding rate_limit requests per 5-minute window.
   rule {
     name     = "rate-limit"
-    priority = 0
+    priority = 1
 
     action {
       block {}
@@ -102,7 +142,7 @@ resource "aws_wafv2_web_acl" "this" {
   # 2. Amazon IP reputation list — known malicious / bot source IPs + reconnaissance (free).
   rule {
     name     = "ip-reputation"
-    priority = 1
+    priority = 2
 
     override_action {
       none {}
@@ -125,7 +165,7 @@ resource "aws_wafv2_web_acl" "this" {
   # 3. Core rule set — common exploit protections, OWASP-style (free).
   rule {
     name     = "common"
-    priority = 2
+    priority = 3
 
     override_action {
       none {}
@@ -148,7 +188,7 @@ resource "aws_wafv2_web_acl" "this" {
   # 4. Known bad inputs — request patterns tied to known vulns/exploits (free).
   rule {
     name     = "known-bad-inputs"
-    priority = 3
+    priority = 4
 
     override_action {
       none {}
@@ -180,15 +220,14 @@ resource "aws_wafv2_web_acl" "this" {
   # path alone would count ordinary page views toward the budget and could 403 real users behind a
   # shared egress IP. Only the JSON POSTs that actually attempt a credential are counted.
   #
-  # Placed last so the existing rules keep their priorities (renumbering managed rule groups is
-  # needless churn). A request blocked by an earlier rule never reaches this one and so is not
-  # counted, which is fine: the managed groups almost never match a well-formed auth POST.
+  # Kept last: a request blocked by an earlier rule never reaches this one and isn't counted, which is
+  # fine — the managed groups almost never match a well-formed auth POST.
   #
   # Both path matches use a LOWERCASE transformation so a cased variant can't slip the rule; such a
   # request 404s at the service anyway, and rate-limiting it is harmless.
   rule {
     name     = "auth-rate-limit"
-    priority = 4
+    priority = 5
 
     action {
       block {}
@@ -260,40 +299,6 @@ resource "aws_wafv2_web_acl" "this" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "${var.name}-auth-rate-limit"
-      sampled_requests_enabled   = true
-    }
-  }
-
-  # 6. Scanner signature — path probes for stacks this platform doesn't run. COUNT only: it exists to
-  # attribute scan traffic on the dashboard (the app-log-based vuln-scan-404 filter can't see the
-  # frontend's 404s, so ~8k probes in 14 days never registered). Flipping it to block{} would also
-  # block Amazon's own authorized DAST/Crusader scanners, so that promotion is a deliberate decision.
-  rule {
-    name     = "scanner-signature"
-    priority = 5
-
-    action {
-      count {}
-    }
-
-    statement {
-      regex_pattern_set_reference_statement {
-        arn = aws_wafv2_regex_pattern_set.scanner_signature.arn
-
-        field_to_match {
-          uri_path {}
-        }
-
-        text_transformation {
-          priority = 0
-          type     = "LOWERCASE"
-        }
-      }
-    }
-
-    visibility_config {
-      cloudwatch_metrics_enabled = true
-      metric_name                = "${var.name}-scanner-signature"
       sampled_requests_enabled   = true
     }
   }
