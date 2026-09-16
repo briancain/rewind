@@ -507,11 +507,18 @@ resource "aws_cloudwatch_metric_alarm" "waf_blocking_spike" {
   tags = var.tags
 }
 
-# Real-user-impact WAF signal: blocks attributed specifically to the per-source-IP rate-based rule.
-# Unlike the managed-rule blocks (scanners), a rate-limit block is a plausible legitimate client —
-# e.g. many users behind one NAT/corporate egress IP, or a too-low limit after a traffic change.
-# A sustained count here means real users may be getting 403'd at the edge (invisible to ALB/service
-# 5xx). The Rule dimension value matches the rate-based rule's name in the WAF module ("rate-limit").
+# WAF signal: blocks attributed specifically to the per-source-IP rate-based rule. A sustained count
+# means *someone* is being 403'd at the edge, which is invisible to ALB/service 5xx.
+#
+# Read it as ambiguous, not as user impact. It is what a limit set too low for real users looks like
+# (many users behind one NAT or corporate egress), and equally what a single high-volume scanner looks
+# like — and the scanner is the more common cause of crossing a per-IP volume limit. Confirm which from
+# the WAF request logs (user agent and source spread) before treating it as customer harm; that
+# ambiguity is why it is not an input to the flood composite above.
+#
+# Note the response to a scanner is to raise the threshold, never to block its addresses: blocking an
+# authorized scanner surfaces as its own compliance finding.
+# The Rule dimension value matches the rate-based rule's name in the WAF module ("rate-limit").
 resource "aws_cloudwatch_metric_alarm" "waf_rate_limit_blocking" {
   alarm_name          = "${var.name}-waf-rate-limit-blocking"
   comparison_operator = "GreaterThanThreshold"
@@ -621,12 +628,18 @@ resource "aws_cloudwatch_metric_alarm" "alb_request_flood" {
 # can't distinguish an attack from a flash crowd / launch / viral video (all spike RequestCount
 # identically), so the raw anomaly alarm above is a SILENT input here and never alerts on its own.
 # This fires only when the volume anomaly coincides with a harm signal — target 5xx, ALB-generated
-# 5xx (503 / no-healthy-host), sustained high p95 latency, or edge rate-limiting of clients — i.e. a
-# flood degrading the platform, not merely a busy day. Ticket-severity: the outage-class harm inputs
+# 5xx (503 / no-healthy-host), or sustained high p95 latency — i.e. a flood degrading the platform,
+# not merely a busy day.
+#
+# Edge rate-limiting is deliberately NOT a harm input. A rate-limit block is the edge working: the
+# traffic most likely to cross a per-IP volume limit is a scanner, and counting that as corroborating
+# harm turns every authorized scan into a reported flood while the service is measurably fine. It is
+# still alarmed on its own (below) for the case it is actually good at — a limit set too low for real
+# users. Ticket-severity: the outage-class harm inputs
 # (ELB 5xx) already page in their own right; this composite is the attack-correlation signal on top.
 resource "aws_cloudwatch_composite_alarm" "request_flood_harmful" {
   alarm_name        = "${var.name}-alb-request-flood-harmful"
-  alarm_description = "Anomalous ALB request volume AND corroborating harm (target/ELB 5xx, p95 latency, or edge rate-limiting) — an L7 flood degrading the service, not a flash crowd. Check the WAF request logs for one-source-vs-distributed."
+  alarm_description = "Anomalous ALB request volume AND corroborating harm (target/ELB 5xx or p95 latency) — an L7 flood degrading the service, not a flash crowd. Check the WAF request logs for one-source-vs-distributed."
   alarm_actions     = [local.ticket_topic_arn]
 
   alarm_rule = join(" ", [
@@ -635,7 +648,6 @@ resource "aws_cloudwatch_composite_alarm" "request_flood_harmful" {
     "ALARM(\"${aws_cloudwatch_metric_alarm.alb_5xx.alarm_name}\")",
     "OR ALARM(\"${aws_cloudwatch_metric_alarm.alb_elb_5xx.alarm_name}\")",
     "OR ALARM(\"${aws_cloudwatch_metric_alarm.alb_latency.alarm_name}\")",
-    "OR ALARM(\"${aws_cloudwatch_metric_alarm.waf_rate_limit_blocking.alarm_name}\")",
     ")",
   ])
 

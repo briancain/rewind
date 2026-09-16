@@ -20,12 +20,10 @@ tracks work that isn't done yet.**
   transcode paths have no scheduled coverage. Deep is mutating (a real upload + a transcode job), so it
   was left suspended pending a cost/noise decision rather than a technical one.
 
-- [ ] **Stop a benign scan paging as a flood.** `waf_rate_limit_blocking` treats any rate-limit block as
-  a plausible legitimate client, which is false for a volumetric scanner; that false positive then
-  satisfies the composite alarm's corroborating-harm clause, upgrading an authorized scan to "L7 flood
-  degrading the service". Drop `waf-rate-limit-blocking` from the composite's harm clause, and follow up
-  with a scanner-aware metric filter over the WAF log group. Do **not** block the scanner's IPs — that
-  surfaces as its own compliance finding; raise thresholds instead.
+- [ ] **Follow-up: scanner-aware WAF metric filter.** Edge rate-limiting is no longer treated as
+  corroborating harm, so an authorized scan can't be reported as a flood. Still open is classifying
+  scanner traffic positively — a metric filter over the WAF log group (the user agent is captured) would
+  let the rate-limit alarm distinguish "limit too low for real users" from "one high-volume scanner".
 
 - [ ] **Signed-cookie ABR for private video.** Private video is still a presigned progressive MP4, so it
   has no adaptive bitrate. The signing machinery now exists (§10.13) and could be scoped per-viewer.
