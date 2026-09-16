@@ -90,7 +90,7 @@ output "transcode_completions_queue_url" {
 # Consumed by the global infra/observability stack (via remote state) to render this region's ALB
 # latency widget. arn_suffix is exactly the CloudWatch "LoadBalancer" dimension (app/<name>/<id>).
 output "alb_arn_suffix" {
-  value = data.aws_lb.ingress.arn_suffix
+  value = local.public_alb_arn_suffix
 }
 
 # Consumed by the global infra/cdn stack (via remote state) so its us-east-1 SNS topic for the

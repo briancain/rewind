@@ -30,18 +30,20 @@ variable "public_subnet_ids" {
 }
 
 variable "certificate_arn" {
-  description = "ACM certificate covering var.hostname."
+  description = "ACM certificate covering every hostname this load balancer serves. Must be issued in the same region as the load balancer — certificates are regional and cannot be borrowed across regions."
   type        = string
 }
 
 variable "hostname" {
-  description = "Fully-qualified hostname this load balancer serves. Must match the OIDC redirect URI registered with the provider, which is always https://<hostname>/oauth2/idpresponse."
+  description = "Fully-qualified hostname to publish as an alias record for this load balancer. Must match the OIDC redirect URI registered with the provider, which is always https://<hostname>/oauth2/idpresponse. Optional: leave empty when the caller already owns the public records — for example latency-routed records across several regions, which a single alias here cannot express — and this module will create no DNS at all."
   type        = string
+  default     = ""
 }
 
 variable "hosted_zone_id" {
-  description = "Route 53 zone in which to create the alias record for var.hostname."
+  description = "Route 53 zone in which to create the alias record for var.hostname. Unused when var.hostname is empty."
   type        = string
+  default     = ""
 }
 
 variable "target_port" {
@@ -106,6 +108,12 @@ variable "unauthenticated_paths" {
   description = "Path patterns served WITHOUT authentication, as a higher-priority listener rule. Intended for machine health probes that cannot complete an interactive login: an external DNS health check has no browser and no cookie jar, and while it would treat the auth redirect as a healthy 3xx, that only proves the load balancer redirects — not that the application is serving. Keep this list to unauthenticated-by-design endpoints that expose no data."
   type        = list(string)
   default     = []
+}
+
+variable "web_acl_arn" {
+  description = "Optional regional WAFv2 web ACL to associate with this load balancer. Authentication and a web ACL solve different problems and neither replaces the other: the gate decides *who* may reach the application, while the web ACL applies rate limits and managed rule groups to the requests that arrive — including the unauthenticated probe paths and the auth callback itself, which sit in front of the gate. Leaving this empty means requests reach the listener with no rate limiting and no request logging."
+  type        = string
+  default     = ""
 }
 
 variable "tags" {
@@ -282,7 +290,20 @@ resource "aws_lb_listener_rule" "unauthenticated" {
   tags = var.tags
 }
 
+# One web ACL can front several load balancers; each association is keyed by the protected resource,
+# so this coexists with any association the ACL's own module already makes for a different balancer.
+resource "aws_wafv2_web_acl_association" "this" {
+  count = var.web_acl_arn == "" ? 0 : 1
+
+  resource_arn = aws_lb.this.arn
+  web_acl_arn  = var.web_acl_arn
+}
+
+# Optional: only when this module is asked to own the hostname. A multi-region deployment generally
+# publishes its own latency-routed records instead, which a single alias cannot express.
 resource "aws_route53_record" "this" {
+  count = var.hostname == "" ? 0 : 1
+
   zone_id = var.hosted_zone_id
   name    = var.hostname
   type    = "A"

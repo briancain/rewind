@@ -142,11 +142,31 @@ data "terraform_remote_state" "global" {
 # --- DNS Records (created after ALB exists from Ingress) ---
 
 data "aws_lb" "ingress" {
+  count = var.create_ingress ? 1 : 0
+
   tags = {
     "eks:eks-cluster-name" = local.name
   }
 
   depends_on = [kubernetes_manifest.ingress]
+}
+
+# Resolved only when the caller names one; otherwise the Ingress load balancer above is used.
+data "aws_lb" "public" {
+  count = var.public_alb_name == "" ? 0 : 1
+
+  name = var.public_alb_name
+}
+
+locals {
+  # `one()` rather than `[0]`: it yields null for an absent lookup, where indexing an empty list is an
+  # error even in the branch the condition does not take.
+  public_alb = var.public_alb_name == "" ? one(data.aws_lb.ingress) : one(data.aws_lb.public)
+
+  public_alb_dns_name   = local.public_alb.dns_name
+  public_alb_zone_id    = local.public_alb.zone_id
+  public_alb_arn        = local.public_alb.arn
+  public_alb_arn_suffix = local.public_alb.arn_suffix
 }
 
 # Region-pinned hostname (NOT latency-routed) → this region's ALB. A stable per-region address that
@@ -158,8 +178,8 @@ resource "aws_route53_record" "region_pinned" {
   type    = "A"
 
   alias {
-    name                   = data.aws_lb.ingress.dns_name
-    zone_id                = data.aws_lb.ingress.zone_id
+    name                   = local.public_alb_dns_name
+    zone_id                = local.public_alb_zone_id
     evaluate_target_health = true
   }
 }
@@ -196,13 +216,15 @@ resource "aws_route53_record" "alb" {
   health_check_id = aws_route53_health_check.regional.id
 
   alias {
-    name                   = data.aws_lb.ingress.dns_name
-    zone_id                = data.aws_lb.ingress.zone_id
+    name                   = local.public_alb_dns_name
+    zone_id                = local.public_alb_zone_id
     evaluate_target_health = true
   }
 }
 
 resource "aws_route53_record" "alb_wildcard" {
+  count = var.publish_wildcard_dns_record ? 1 : 0
+
   zone_id        = data.terraform_remote_state.global.outputs.hosted_zone_id
   name           = "*.${local.domain}"
   type           = "A"
@@ -215,8 +237,8 @@ resource "aws_route53_record" "alb_wildcard" {
   health_check_id = aws_route53_health_check.regional.id
 
   alias {
-    name                   = data.aws_lb.ingress.dns_name
-    zone_id                = data.aws_lb.ingress.zone_id
+    name                   = local.public_alb_dns_name
+    zone_id                = local.public_alb_zone_id
     evaluate_target_health = true
   }
 }
@@ -226,7 +248,7 @@ module "waf" {
   source = "../../../modules/waf"
 
   name           = local.name
-  alb_arn        = data.aws_lb.ingress.arn
+  alb_arn        = var.public_alb_name == "" ? local.public_alb_arn : ""
   default_action = var.waf_default_action
 }
 
@@ -251,7 +273,7 @@ module "observability" {
 
   name                       = local.name
   region                     = var.region
-  alb_arn_suffix             = data.aws_lb.ingress.arn_suffix
+  alb_arn_suffix             = local.public_alb_arn_suffix
   alert_email                = var.alert_email
   web_acl_name               = module.waf.web_acl_name
   sqs_queue_name             = "${local.name}-transcode-jobs"
@@ -327,6 +349,8 @@ resource "kubernetes_manifest" "ingress_class" {
 }
 
 resource "kubernetes_manifest" "ingress" {
+  count = var.create_ingress ? 1 : 0
+
   manifest = {
     apiVersion = "networking.k8s.io/v1"
     kind       = "Ingress"

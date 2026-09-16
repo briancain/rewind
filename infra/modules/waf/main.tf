@@ -16,8 +16,9 @@ variable "name" {
 }
 
 variable "alb_arn" {
-  description = "ARN of the ALB to associate the web ACL with."
+  description = "ARN of the load balancer to associate the web ACL with. Optional: leave empty when something else owns the association — for example a load balancer module that associates this ACL itself — since a second association for the same resource is rejected."
   type        = string
+  default     = ""
 }
 
 variable "rate_limit" {
@@ -342,6 +343,8 @@ resource "aws_wafv2_web_acl" "this" {
 }
 
 resource "aws_wafv2_web_acl_association" "this" {
+  count = var.alb_arn == "" ? 0 : 1
+
   resource_arn = var.alb_arn
   web_acl_arn  = aws_wafv2_web_acl.this.arn
 }

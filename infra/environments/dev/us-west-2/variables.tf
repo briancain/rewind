@@ -48,3 +48,31 @@ variable "enable_replication" {
   type        = bool
   default     = true
 }
+
+# By default the platform's public records point at the load balancer the Ingress creates. Set this to
+# serve the platform from a different load balancer instead — for example one that authenticates every
+# request at the edge, which has to be managed outside the Ingress because the Auto Mode load balancer
+# controller does not support configuring authentication on an Ingress. Empty keeps the Ingress one.
+variable "public_alb_name" {
+  description = "Name of an existing load balancer the public DNS records should target. Empty (the default) targets the load balancer created by the Ingress."
+  type        = string
+  default     = ""
+}
+
+# The wildcard record is what makes the per-service hostnames resolve, giving each backend service its
+# own public address. Set false when the platform is served from a single hostname and the services are
+# reached through it, so they are not addressable from outside at all.
+variable "publish_wildcard_dns_record" {
+  description = "Whether to publish the wildcard record covering the per-service hostnames."
+  type        = bool
+  default     = true
+}
+
+# The Ingress is what provisions the in-cluster-managed load balancer. Set false when the platform is
+# served by a load balancer managed outside the cluster: the Ingress one would otherwise keep serving
+# the application at its own address, reachable directly and bypassing the intended entry point.
+variable "create_ingress" {
+  description = "Whether to create the Kubernetes Ingress, and therefore the load balancer it provisions."
+  type        = bool
+  default     = true
+}
