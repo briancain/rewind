@@ -225,8 +225,9 @@ resource "aws_route53_record" "alb_wildcard" {
 module "waf" {
   source = "../../../modules/waf"
 
-  name    = local.name
-  alb_arn = data.aws_lb.ingress.arn
+  name           = local.name
+  alb_arn        = data.aws_lb.ingress.arn
+  default_action = var.waf_default_action
 }
 
 module "irsa" {
@@ -266,9 +267,11 @@ module "observability" {
   # S3 CRR replication alarms — created only when replication is enabled (mirrors regional-data).
   crr_peer_region = local.peer_region
 
-  # Canary freshness ("is it running?") alarms — only for scheduled tiers. shallow is enabled; deep
-  # stays suspended (add `deep = 86400` here when you un-suspend deep). Interval seconds = the cadence.
-  canary_freshness = { shallow = 3600 }
+  # Canary freshness ("is it running?") alarms — only for scheduled tiers. Both tiers are currently
+  # suspended, so this is empty: a suspended tier emits nothing and its freshness alarm would fire
+  # forever. Restore `{ shallow = 3600 }` (and `deep = 86400` if deep is scheduled) when the CronJobs
+  # are un-suspended. Interval seconds = the cadence.
+  canary_freshness = {}
 }
 
 provider "kubernetes" {

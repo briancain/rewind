@@ -26,6 +26,18 @@ variable "alert_email" {
   type        = string
 }
 
+# Web ACL default action for this region's ALB. `allow` is normal serving. `block` makes the edge
+# deny-by-default, which withdraws the environment from anonymous public access without recreating
+# the ALB (its scheme is immutable, so switching internal/internet-facing forces a replacement and
+# orphans the DNS alias, WAF association, and the CloudWatch LoadBalancer dimension the alarms use).
+# Defaults to `allow` so a routine apply never withdraws a live environment; set in terraform.tfvars
+# when an environment should be closed off, and remove that override to reopen it.
+variable "waf_default_action" {
+  description = "WAF web ACL default action: \"allow\" (normal) or \"block\" (deny-by-default at the edge)."
+  type        = string
+  default     = "allow"
+}
+
 # Whether bidirectional S3 CRR is enabled for this region. The CRR *peer* itself is derived from the
 # region topology in locals (not set here), so it can never be wrong. Defaults to true so a routine
 # `terraform apply` always preserves replication — there is no way to silently disable it. Set false

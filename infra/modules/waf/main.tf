@@ -26,6 +26,17 @@ variable "rate_limit" {
   default     = 2000
 }
 
+variable "default_action" {
+  description = "Web ACL default action for requests no rule matched: `allow` (normal serving) or `block`. Setting `block` turns the ACL into a deny-by-default gate, so every request the rules don't explicitly allow gets a 403 at the edge. Intended as a deliberate, reversible way to withdraw a deployed environment from anonymous public access without recreating the ALB or touching DNS — the ALB's scheme is immutable, so flipping internal/internet-facing would force a replacement and orphan the DNS, WAF, and CloudWatch-dimension wiring. Defaults to `allow` so a bare apply never withdraws a live environment by accident; set it per-environment."
+  type        = string
+  default     = "allow"
+
+  validation {
+    condition     = contains(["allow", "block"], var.default_action)
+    error_message = "default_action must be either \"allow\" or \"block\"."
+  }
+}
+
 variable "auth_rate_limit" {
   description = "Max POSTs to /login + /register per 5-minute window per source IP before the auth rate-based rule blocks. Deliberately far below var.rate_limit: that limit is sized for volumetric abuse and is roughly an order of magnitude above what one IP needs to run an effective credential / invite-code guessing loop, so auth needs its own much tighter budget. Kept as a SEPARATE rule rather than lowering the global limit, because the global limit also governs ordinary read traffic arriving from behind a shared NAT or corporate egress IP."
   type        = number
@@ -80,8 +91,19 @@ resource "aws_wafv2_web_acl" "this" {
   scope       = "REGIONAL"
   description = "Rate limiting + AWS managed protections for the ${var.name} regional ALB."
 
+  # Normally `allow` — the rules below block abusive traffic against an otherwise-open site. Flipping
+  # var.default_action to `block` inverts that into deny-by-default, which withdraws the environment
+  # from anonymous access at the edge. Exactly one of allow/block is ever rendered.
   default_action {
-    allow {}
+    dynamic "allow" {
+      for_each = var.default_action == "allow" ? [1] : []
+      content {}
+    }
+
+    dynamic "block" {
+      for_each = var.default_action == "block" ? [1] : []
+      content {}
+    }
   }
 
   # 0. Scanner signature — COUNT only, for dashboard attribution of scan traffic.

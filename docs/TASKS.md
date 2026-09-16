@@ -13,12 +13,39 @@ tracks work that isn't done yet.**
 
 ## This round
 
-Nothing in flight. The cascade-delete story is complete end-to-end.
-(Shipped: WAF, the thumbnails-bucket cleanup, `streaming`'s shared S3 client, the typed-error
-refactor across all services, the error/observability gap fixes — log-filter realignment + the
-missing per-service / pipeline / DynamoDB alarms + frontend error logging — the cascade-deletion
-reconciler sweep + `Rewind/Deletion` metric/alarm, and CloudFront cache invalidation on cascade
-delete.)
+**The public endpoints are closed off at the edge and the canaries are stopped.** Both regions' web
+ACLs run `default_action = block` (`waf_default_action = "block"` in each env root's gitignored
+tfvars), so every request to the frontend and the six API subdomains gets a 403 at the edge. This is
+a deliberate holding position while endpoint authentication is built — see the two tasks below.
+
+- [ ] **Put the public endpoints behind SSO.** The regional ALBs serve the frontend and six API
+  subdomains anonymously; the edge block above is a stopgap, not a fix. Target shape: SSO terminated
+  at the load balancer. Two constraints drive the design, both verified:
+  - The EKS Auto Mode load-balancer controller **does not support the ALB OIDC auth annotation**. It
+    needs a self-managed load-balancer controller alongside it — the two coexist under distinct
+    IngressClass controllers (`ingress.k8s.aws/alb` vs `eks.amazonaws.com/alb`), so this can be built
+    as a **parallel ALB**, validated out of band, and cut over by DNS one region at a time. Do not
+    change the ALB scheme instead: it is immutable, so that forces a replacement and orphans the DNS
+    alias, the web ACL association, and the CloudWatch `LoadBalancer` dimension the alarms key on.
+  - The ALB session cookie is **per-host**, and a cross-origin `fetch` cannot complete an
+    identity-provider redirect. So the six API subdomains must **collapse behind a single host**
+    (frontend proxying to in-cluster service DNS) rather than each being gated separately.
+
+  Environment-specific wiring stays in a gitignored overlay; tracked files keep generic, default-off
+  variables.
+
+- [ ] **Re-enable the canary tiers.** `shallow` and `deep` are both suspended in both regions, and
+  `canary_freshness` is `{}` in both env roots (a suspended tier emits nothing, so its freshness
+  alarm would fire forever). The canary is a blackbox client of the public endpoints, so it needs an
+  authenticated path before it can run again. Restore `canary_freshness = { shallow = 3600 }` (plus
+  `deep = 86400` if deep is scheduled) in the **same** change that un-suspends the CronJobs.
+
+- [ ] **Decide the content CDN's posture.** `cdn.<domain>` is a separate CloudFront distribution over
+  the videos bucket and is unaffected by the ALB-level block — it still serves HLS/MP4/thumbnails
+  unsigned. Gating it needs a different mechanism than the page gate, because segment fetches are a
+  data plane: a page-login challenge cannot be followed by an in-flight media request. Options are
+  signed URLs/cookies (overlaps the deferred private-ABR item below) or accepting it explicitly for
+  a demo with no customer data.
 
 ---
 

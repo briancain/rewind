@@ -6,3 +6,8 @@ admin_role_arn = "arn:aws:iam::111122223333:role/Admin"
 
 # Email subscribed to the SNS alarm topic — receives CloudWatch alarm notifications.
 alert_email = "you@example.com"
+
+# Optional. WAF web ACL default action: "allow" (normal serving, the default) or "block"
+# (deny-by-default at the edge, withdrawing the environment from anonymous public access
+# without recreating the ALB). Leave unset for normal operation.
+# waf_default_action = "allow"
