@@ -61,17 +61,25 @@ export default function VideoPlayer({ streamUrl, posterUrl, onWatched, autoPlay,
 
   // The content CDN grants access with a cookie, and a cross-origin media request omits cookies
   // unless it is explicitly credentialed. `crossOrigin="use-credentials"` covers what the media
-  // element fetches itself; hls.js issues manifest and segment requests through its own loader, so it
-  // needs telling separately. This is set as a property rather than an attribute because the
-  // attribute is serialised as JSON and so cannot carry a function.
+  // element fetches itself, but hls.js issues the manifest and segment requests through its own
+  // loader, so it has to be told separately.
+  //
+  // Order matters, and is why `src` is assigned here rather than in the markup: the element reads its
+  // config once, on the load that setting `src` triggers. Rendering `src` as an attribute starts that
+  // load during mount — before any effect runs — so a config set afterwards is silently ignored and
+  // every request goes out uncredentialed.
   useEffect(() => {
     const el = mediaRef.current as (HTMLVideoElement & { config?: unknown }) | null;
     if (!el || !isHls) return;
+    // Both hooks, because which one is used depends on the loader hls.js selects.
     el.config = {
       xhrSetup: (xhr: XMLHttpRequest) => {
         xhr.withCredentials = true;
       },
+      fetchSetup: (context: { url: string }, init: RequestInit) =>
+        new Request(context.url, { ...init, credentials: "include" }),
     };
+    el.setAttribute("src", streamUrl);
   }, [isHls, streamUrl]);
 
   // Count a view once playback passes 5s. Both <hls-video> and <video> are real media elements,
@@ -127,7 +135,7 @@ export default function VideoPlayer({ streamUrl, posterUrl, onWatched, autoPlay,
       style={THEME}
     >
       {isHls ? (
-        <hls-video ref={mediaRef} slot="media" src={streamUrl} crossOrigin="use-credentials" playsInline />
+        <hls-video ref={mediaRef} slot="media" crossOrigin="use-credentials" playsInline />
       ) : (
         <video ref={mediaRef} slot="media" src={streamUrl} crossOrigin="" playsInline />
       )}
