@@ -107,9 +107,14 @@ We will write our infrastructure as code with Terraform.
 > groups (default allow). The dedicated paid Bot Control rule set was intentionally omitted. See §10.1.
 
 **Request flow:** Route 53 → CloudFront → ALB → EKS pods
-> ⚠️ **Correction (2026-06-17, see §10.1):** the as-built path is **Route 53 → ALB → EKS** direct,
-> via per-service subdomains. No CloudFront fronts the ALBs; the only CloudFront is the `cdn.` content
-> CDN over the videos S3 bucket.
+> ⚠️ **Correction (2026-06-17, see §10.1):** the as-built path is **Route 53 → ALB → EKS** direct.
+> No CloudFront fronts the ALBs; the only CloudFront is the `cdn.` content CDN over the videos S3
+> bucket.
+>
+> ⚠️ **Correction (2026-09-16, see §10.13):** the per-service subdomains this originally described are
+> **gone**. The platform is served from a **single hostname that authenticates every request at the
+> edge**; the browser reaches the services through a same-origin proxy in the frontend, and the
+> services are no longer publicly resolvable at all.
 
 **Services (7 for MVP):**
 
@@ -457,7 +462,13 @@ Single command startup via `./scripts/dev.sh`.
 
 #### 10.1 Request flow & routing (as-built)
 
-Browser → **Route 53 (latency record + per-region health check) → regional ALB (host-based Ingress) → EKS pod**. There is **no CloudFront in front of the services** (the §2 "CloudFront → ALB origin group" routing layer was never built; it would have been active/passive). Each backend is a public subdomain (`identity.`, `catalog.`, `upload.`, `streaming.`, `social.`, `search.`), plus the apex `watch.` (frontend) and a `*.` wildcard — all latency-routed A-aliases to the region's ALB with `set_identifier = <region>`. A region's health check failing auto-removes it from the latency set (automatic fail-away; **AWS ARC not used**). A region-pinned host `<region>.watch.<domain>` aliases directly to that region's ALB (drives the health check, and the canary's region-routing assertion). The only CloudFront is the content CDN at `cdn.<domain>` over the videos bucket (§10.3). Each region's ALB sits behind a **regional WAFv2 web ACL** (default allow) carrying **two rate-based rules plus** the AWS managed IP-reputation, common, and known-bad-inputs rule groups, and a **COUNT-only `scanner-signature` rule** evaluated *first* (a regex set of paths only a scanner would request here — CMS/PHP/Livewire stacks we don't run, dotfiles, backups, config/log files — so a match is definitionally hostile). It counts rather than blocks so authorized DAST scans aren't broken, and it must precede the blocking rules because BLOCK terminates evaluation. Generic auth/admin paths are deliberately left out of it: the same sweeps also probe the real `/login`, `/register` and `/account`. The rate limiting is deliberately two-tier: a **global** per-source-IP limit (2000 req / 5 min) sized for volumetric abuse, and a much tighter **auth-scoped** limit (100 / 5 min per IP) whose scope-down statement matches only **POSTs** to `/login` + `/register`. The global limit alone is roughly an order of magnitude above what one IP needs to run an effective credential / invite-code guessing loop, and lowering *it* would rate-limit ordinary read traffic arriving from behind a shared NAT or corporate egress — hence a separate, narrower rule rather than a lower global number. The POST requirement is load-bearing: the frontend serves `GET /login` as a page, so matching the path alone would count ordinary page views toward the budget. The paid Bot Control rule set is intentionally omitted. Every service exposes `/health` (200) and the ALB target groups health-check that path, so target health is real and a node drain deregisters targets gracefully. Each Deployment runs with a PodDisruptionBudget (`maxUnavailable: 1`) and **required zone pod anti-affinity** (two replicas of a service never share an AZ), so replicas deterministically span two AZs and a Karpenter node rotation or a single-AZ loss stays graceful rather than dropping the region. The NodePool caps voluntary disruption to one node at a time.
+> ⚠️ **Superseded in part (2026-09-16) — see §10.13.** The per-service subdomains, the `*.` wildcard
+> record, and the Kubernetes-Ingress-provisioned ALB described below no longer exist. What still holds
+> is the shape of the edge: Route 53 latency records with per-region health checks, a region-pinned
+> host, one internet-facing ALB per region, and the WAF posture and rate-limiting rationale — all of
+> which carried over to the authenticating ALB that replaced it.
+
+Browser → **Route 53 (latency record + per-region health check) → regional ALB → EKS pod**. There is **no CloudFront in front of the services** (the §2 "CloudFront → ALB origin group" routing layer was never built; it would have been active/passive). Each backend is a public subdomain (`identity.`, `catalog.`, `upload.`, `streaming.`, `social.`, `search.`), plus the apex `watch.` (frontend) and a `*.` wildcard — all latency-routed A-aliases to the region's ALB with `set_identifier = <region>`. A region's health check failing auto-removes it from the latency set (automatic fail-away; **AWS ARC not used**). A region-pinned host `<region>.watch.<domain>` aliases directly to that region's ALB (drives the health check, and the canary's region-routing assertion). The only CloudFront is the content CDN at `cdn.<domain>` over the videos bucket (§10.3). Each region's ALB sits behind a **regional WAFv2 web ACL** (default allow) carrying **two rate-based rules plus** the AWS managed IP-reputation, common, and known-bad-inputs rule groups, and a **COUNT-only `scanner-signature` rule** evaluated *first* (a regex set of paths only a scanner would request here — CMS/PHP/Livewire stacks we don't run, dotfiles, backups, config/log files — so a match is definitionally hostile). It counts rather than blocks so authorized DAST scans aren't broken, and it must precede the blocking rules because BLOCK terminates evaluation. Generic auth/admin paths are deliberately left out of it: the same sweeps also probe the real `/login`, `/register` and `/account`. The rate limiting is deliberately two-tier: a **global** per-source-IP limit (2000 req / 5 min) sized for volumetric abuse, and a much tighter **auth-scoped** limit (100 / 5 min per IP) whose scope-down statement matches only **POSTs** to `/login` + `/register`. The global limit alone is roughly an order of magnitude above what one IP needs to run an effective credential / invite-code guessing loop, and lowering *it* would rate-limit ordinary read traffic arriving from behind a shared NAT or corporate egress — hence a separate, narrower rule rather than a lower global number. The POST requirement is load-bearing: the frontend serves `GET /login` as a page, so matching the path alone would count ordinary page views toward the budget. The paid Bot Control rule set is intentionally omitted. Every service exposes `/health` (200) and the ALB target groups health-check that path, so target health is real and a node drain deregisters targets gracefully. Each Deployment runs with a PodDisruptionBudget (`maxUnavailable: 1`) and **required zone pod anti-affinity** (two replicas of a service never share an AZ), so replicas deterministically span two AZs and a Karpenter node rotation or a single-AZ loss stays graceful rather than dropping the region. The NodePool caps voluntary disruption to one node at a time.
 
 #### 10.2 Video visibility
 
@@ -465,7 +476,7 @@ Browser → **Route 53 (latency record + per-region health check) → regional A
 
 #### 10.3 Transcode & delivery (MediaConvert + CloudFront)
 
-One MediaConvert job per upload emits three output groups: **HLS (Automated ABR)** → `videos/hls/{id}/`, a **progressive MP4** → `videos/mp4/{id}/`, and a **frame-capture thumbnail** (~25% via the MediaConvert `Probe` API) → `videos/thumbnails/{id}/` (thumbnails live under the **videos** bucket and are served by streaming as short-lived presigned URLs — there is **no dedicated thumbnails bucket**; the §3 design's separate bucket was never wired up and has been removed). Completion is event-driven, **no Lambda**: MediaConvert → EventBridge rule (`detail.status ∈ {COMPLETE, ERROR}`) → SQS completions queue → a second transcode consumer that reads the authoritative master `.m3u8`, MP4, thumbnail, and duration from the event and publishes (`status = published`, `manifest_url = cdn…`), or marks `failed`. Delivery: **public/unlisted → HLS via CloudFront `cdn.<domain>`** (OAC, us-east-1 viewer cert, CORS for hls.js); **private → short-lived presigned MP4**, issued only after streaming's owner check. Local dev keeps the ffmpeg fallback (`DISABLE_MEDIACONVERT=1`). DLQs on the transcode-jobs queue, the completions queue, and the EventBridge completions target. Frontend playback is a Media Chrome `<hls-video>` player with an ABR quality menu (`frontend/components/VideoPlayer.tsx`), loaded via `next/dynamic({ ssr: false })`. *Deferred: signed-cookie ABR for private video — see TASKS.md.*
+One MediaConvert job per upload emits three output groups: **HLS (Automated ABR)** → `videos/hls/{id}/`, a **progressive MP4** → `videos/mp4/{id}/`, and a **frame-capture thumbnail** (~25% via the MediaConvert `Probe` API) → `videos/thumbnails/{id}/` (thumbnails live under the **videos** bucket and are served by streaming as short-lived presigned URLs — there is **no dedicated thumbnails bucket**; the §3 design's separate bucket was never wired up and has been removed). Completion is event-driven, **no Lambda**: MediaConvert → EventBridge rule (`detail.status ∈ {COMPLETE, ERROR}`) → SQS completions queue → a second transcode consumer that reads the authoritative master `.m3u8`, MP4, thumbnail, and duration from the event and publishes (`status = published`, `manifest_url = cdn…`), or marks `failed`. Delivery: **public/unlisted → HLS via CloudFront `cdn.<domain>`** (OAC, us-east-1 viewer cert, CORS for hls.js), now **gated by a signed cookie** — see §10.13; **private → short-lived presigned MP4**, issued only after streaming's owner check. Local dev keeps the ffmpeg fallback (`DISABLE_MEDIACONVERT=1`). DLQs on the transcode-jobs queue, the completions queue, and the EventBridge completions target. Frontend playback is a Media Chrome `<hls-video>` player with an ABR quality menu (`frontend/components/VideoPlayer.tsx`), loaded via `next/dynamic({ ssr: false })`. *Signed-cookie delivery is now built for public/unlisted content (§10.13). Private video is still a presigned MP4 rather than ABR — see TASKS.md.*
 
 #### 10.4 Search index sync
 
@@ -517,12 +528,56 @@ Eventually consistent across regions; email-uniqueness can race (LWW — conditi
 
 #### 10.11 Link previews (Open Graph social unfurls)
 
+> ⚠️ **No longer functions as described (2026-09-16, see §10.13).** Previews need an anonymous crawler to
+> fetch the page and read its `<meta>` tags; every page now requires a login, and the `og:image` pointed
+> at an unsigned CDN URL that now needs a signature. Below is the design as built, not current
+> behaviour. Accepted deliberately: the audience is internal, so a public preview is worth less than not
+> exposing the app.
+
 Watch-page links unfurl as a rich card (title + description + large thumbnail + `Rewind` site name) in Slack/Discord/Twitter, instead of the site-wide default. Crawlers fetch raw HTML and read `<meta>` tags without running JavaScript, so the metadata must be **server-rendered** — but the rest of the app is client-rendered. The watch route is therefore the app's one server-rendered data path: `app/watch/[id]/page.tsx` is a thin **Server Component** that exports `generateMetadata` and renders the interactive UI in `WatchClient.tsx` (`"use client"`). Next.js resolves `generateMetadata` **synchronously into `<head>` for detected crawlers** (Slackbot, Twitterbot, etc.), so the dynamically-rendered page still unfurls correctly.
 
 `generateMetadata` fetches catalog `GET /videos/{id}` **anonymously** (a crawler has no session, and catalog's `get_video` is unauthenticated) with `no-store` + a short timeout; any failure resolves to the generic card. The tag-building logic is a pure, unit-tested function (`frontend/lib/metadata.ts`), split from the fetch I/O at the page edge. Visibility gating: **public/unlisted → rich card** (unlisted is included because it's shareable by direct link — unfurling a deliberately-shared link matches intent, as YouTube does); **private / deleted / not-found → the generic `Rewind` card**, so an owner-only title or thumbnail never leaks to a channel. The card is `summary_large_image` when a thumbnail exists, else `summary`; `og:type` is `video.other`.
 
 The `og:image` is the **public content-CDN thumbnail URL** — `https://cdn.<domain>/{thumbnail_key}`, built from the bare S3 key stored in `videos.thumbnail_url`. This reuses the existing CloudFront delivery path (the `videos` bucket is the CDN origin and public/unlisted objects are served unsigned), so it needs **no new infrastructure** and is a stable, cacheable, auth-free URL — unlike the short-lived presigned URL the player uses. **The player's stream/thumbnail fetching is unchanged**; link previews only *add* a public image URL for public/unlisted videos. `og:url` uses the frontend's apex origin. Both origins are supplied as build-time env (`NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_CDN_URL`) wired in `docker/Dockerfile.frontend` + `scripts/deploy.sh`. Scope is the rich summary card only; in-Slack *playback* (a `twitter:player`/`og:video` embed) was intentionally not built.
 
+#### 10.13 Endpoint authentication (single gated host)
+
+Every endpoint sits behind SSO on **one hostname**; the six per-service subdomains and the `*.` wildcard
+are gone, superseding §10.1.
+
+**Why one host.** The session cookie is host-scoped, so nine gated hostnames would mean nine logins —
+and a cross-origin `fetch` **cannot follow an identity-provider redirect**, so API calls would just fail.
+
+**Proxy.** `frontend/app/api/svc/[service]/[...path]` forwards to the in-cluster Services; `lib/api.ts`
+holds relative prefixes. Upstreams are server-side env, not `NEXT_PUBLIC_*`. The service name is
+allowlisted (else it's an SSRF primitive); `cookie` is not forwarded upstream, `Set-Cookie` is returned.
+Local dev uses the same path. Transport only — services still authorize the bearer token.
+
+**Load balancer.** Terraform owns an authenticating ALB per region, not the Ingress, because **Auto Mode's
+controller doesn't support the OIDC annotation**; it does support `TargetGroupBinding`. So the module must
+also open the cluster security group (IP-mode targets are health-checked directly), and the ALB must stay
+**internet-facing** to reach the provider's token endpoint. `/health` + `/api/health` are exempt so the
+DNS check proves the app serves, not just that the ALB redirects.
+
+**The old ALBs were deleted, not just un-pointed** (`create_ingress = false`): they kept a rule per
+hostname, so a spoofed `Host` header on their AWS-assigned address still served everything
+unauthenticated. Alarms and the web ACL now follow whichever ALB is public.
+
+**Content CDN.** Streaming signs a policy scoped to the video's prefix and returns it as a cookie
+(`services/streaming/src/signing.rs`), so a leaked URL expires and unlocks nothing else. Cookies not
+signed URLs, because segments come from relative paths. Private video still never touches the CDN.
+Non-obvious: CloudFront **rejects wildcard `Access-Control-Allow-Headers` with credentials**; hls.js needs
+credentials configured on its own loader **before** `src` is assigned (config is read once, on the load
+`src` triggers). Cookies aren't in the cache key, so caching is unaffected. Key registration and
+enforcement are separate switches — reversing that order breaks playback.
+
+**Canaries** call the Services directly (a scheduled job can't log in); the routing assertion moved to the
+apex and stays DNS-only.
+
+**Trade-offs.** Link previews stop working (§10.11). A signing key lives in a replicated secret (read
+failure is non-fatal — the CDN decides). The edge is now a dependency of every page load.
+
 #### 10.12 Status
 
-The MVP and all the post-MVP work above are built and live in both regions. **Remaining and future work — CI/CD, deep-canary enablement, Phase-4 resilience drills, and the deferred follow-ups — is tracked in `docs/TASKS.md`.**
+The MVP and all the post-MVP work above are built and live in both regions, now behind SSO on a single
+hostname (§10.13). **Remaining and future work — CI/CD, deep-canary enablement, Phase-4 resilience drills, and the deferred follow-ups — is tracked in `docs/TASKS.md`.**

@@ -13,39 +13,26 @@ tracks work that isn't done yet.**
 
 ## This round
 
-**The public endpoints are closed off at the edge and the canaries are stopped.** Both regions' web
-ACLs run `default_action = block` (`waf_default_action = "block"` in each env root's gitignored
-tfvars), so every request to the frontend and the six API subdomains gets a 403 at the edge. This is
-a deliberate holding position while endpoint authentication is built — see the two tasks below.
+**The platform is behind SSO on a single hostname, and the content CDN requires a signed cookie.** See
+`DESIGN.md` §10.13. What's left:
 
-- [ ] **Put the public endpoints behind SSO.** The regional ALBs serve the frontend and six API
-  subdomains anonymously; the edge block above is a stopgap, not a fix. Target shape: SSO terminated
-  at the load balancer. Two constraints drive the design, both verified:
-  - The EKS Auto Mode load-balancer controller **does not support the ALB OIDC auth annotation**. It
-    needs a self-managed load-balancer controller alongside it — the two coexist under distinct
-    IngressClass controllers (`ingress.k8s.aws/alb` vs `eks.amazonaws.com/alb`), so this can be built
-    as a **parallel ALB**, validated out of band, and cut over by DNS one region at a time. Do not
-    change the ALB scheme instead: it is immutable, so that forces a replacement and orphans the DNS
-    alias, the web ACL association, and the CloudWatch `LoadBalancer` dimension the alarms key on.
-  - The ALB session cookie is **per-host**, and a cross-origin `fetch` cannot complete an
-    identity-provider redirect. So the six API subdomains must **collapse behind a single host**
-    (frontend proxying to in-cluster service DNS) rather than each being gated separately.
+- [ ] **Enable the deep canary tier.** Both regions still run `shallow` only, so the upload and
+  transcode paths have no scheduled coverage. Deep is mutating (a real upload + a transcode job), so it
+  was left suspended pending a cost/noise decision rather than a technical one.
 
-  Environment-specific wiring stays in a gitignored overlay; tracked files keep generic, default-off
-  variables.
+- [ ] **Stop a benign scan paging as a flood.** `waf_rate_limit_blocking` treats any rate-limit block as
+  a plausible legitimate client, which is false for a volumetric scanner; that false positive then
+  satisfies the composite alarm's corroborating-harm clause, upgrading an authorized scan to "L7 flood
+  degrading the service". Drop `waf-rate-limit-blocking` from the composite's harm clause, and follow up
+  with a scanner-aware metric filter over the WAF log group. Do **not** block the scanner's IPs — that
+  surfaces as its own compliance finding; raise thresholds instead.
 
-- [ ] **Re-enable the canary tiers.** `shallow` and `deep` are both suspended in both regions, and
-  `canary_freshness` is `{}` in both env roots (a suspended tier emits nothing, so its freshness
-  alarm would fire forever). The canary is a blackbox client of the public endpoints, so it needs an
-  authenticated path before it can run again. Restore `canary_freshness = { shallow = 3600 }` (plus
-  `deep = 86400` if deep is scheduled) in the **same** change that un-suspends the CronJobs.
+- [ ] **Signed-cookie ABR for private video.** Private video is still a presigned progressive MP4, so it
+  has no adaptive bitrate. The signing machinery now exists (§10.13) and could be scoped per-viewer.
 
-- [ ] **Decide the content CDN's posture.** `cdn.<domain>` is a separate CloudFront distribution over
-  the videos bucket and is unaffected by the ALB-level block — it still serves HLS/MP4/thumbnails
-  unsigned. Gating it needs a different mechanism than the page gate, because segment fetches are a
-  data plane: a page-login challenge cannot be followed by an in-flight media request. Options are
-  signed URLs/cookies (overlaps the deferred private-ABR item below) or accepting it explicitly for
-  a demo with no customer data.
+- [ ] **Manual on-demand canary runs page the on-call topic.** A one-off `scripts/canary.sh shallow`
+  emits to the same metrics the alarms watch, so a failing manual run alarms as if it were scheduled.
+  Worth separating if it becomes noisy.
 
 ---
 
