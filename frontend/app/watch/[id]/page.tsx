@@ -12,10 +12,11 @@
 import type { Metadata } from "next";
 import WatchClient from "./WatchClient";
 import { buildWatchMetadata, type VideoMetaInput } from "@/lib/metadata";
+import { UPSTREAMS } from "@/lib/upstreams";
 
-// Catalog is reachable server-side via the build-time-inlined public URL (same one the browser
-// uses); og:url + og:image bases come from the frontend's own site + CDN origins.
-const CATALOG_BASE = process.env.NEXT_PUBLIC_CATALOG_URL || "http://localhost:8081";
+// This runs on the server, so it calls catalog at its in-cluster address rather than through a
+// public hostname or the app's own proxy — one hop, and no dependency on the platform being publicly
+// reachable. og:url + og:image bases are still the frontend's own site + CDN origins.
 const SITE_BASE = process.env.NEXT_PUBLIC_SITE_URL || "";
 const CDN_BASE = process.env.NEXT_PUBLIC_CDN_URL || "";
 
@@ -25,7 +26,7 @@ const CDN_BASE = process.env.NEXT_PUBLIC_CDN_URL || "";
 // or a network error) resolves to null → the builder falls back to the generic site card.
 async function fetchVideoMeta(id: string): Promise<VideoMetaInput | null> {
   try {
-    const res = await fetch(`${CATALOG_BASE}/videos/${encodeURIComponent(id)}`, {
+    const res = await fetch(`${UPSTREAMS.catalog}/videos/${encodeURIComponent(id)}`, {
       cache: "no-store",
       signal: AbortSignal.timeout(3000),
     });

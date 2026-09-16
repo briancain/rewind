@@ -24,14 +24,24 @@ export async function api<T>(
   return JSON.parse(text);
 }
 
-// Service-specific base URLs for local dev (each service on different port)
+// Where the browser sends service calls. Always this app's own origin — `app/api/svc` forwards to
+// the service inside the cluster (see lib/upstreams.ts for the addresses).
+//
+// These used to be six public per-service hostnames baked in as NEXT_PUBLIC_* at build time. That
+// cannot work once the platform is served from a single authenticated host: the auth session cookie
+// is scoped to one host, so each hostname would demand its own interactive login, and a cross-origin
+// `fetch` cannot follow an identity-provider redirect to get one. Same-origin relative paths mean one
+// login covers everything, and the services stop being publicly reachable.
+//
+// Local development uses the identical path — the proxy's upstream defaults point at the ports
+// scripts/dev.sh starts — so what runs locally is what runs in the cluster.
 const SERVICES: Record<string, string> = {
-  identity: process.env.NEXT_PUBLIC_IDENTITY_URL || "http://localhost:8080",
-  catalog: process.env.NEXT_PUBLIC_CATALOG_URL || "http://localhost:8081",
-  upload: process.env.NEXT_PUBLIC_UPLOAD_URL || "http://localhost:8082",
-  streaming: process.env.NEXT_PUBLIC_STREAMING_URL || "http://localhost:8083",
-  social: process.env.NEXT_PUBLIC_SOCIAL_URL || "http://localhost:8084",
-  search: process.env.NEXT_PUBLIC_SEARCH_URL || "http://localhost:8085",
+  identity: "/api/svc/identity",
+  catalog: "/api/svc/catalog",
+  upload: "/api/svc/upload",
+  streaming: "/api/svc/streaming",
+  social: "/api/svc/social",
+  search: "/api/svc/search",
 };
 
 export function serviceUrl(service: keyof typeof SERVICES, path: string) {

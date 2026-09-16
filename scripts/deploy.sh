@@ -220,12 +220,6 @@ helm upgrade --install delete-cleanup-reconcile "$ROOT/helm/rewind-service" \
 echo "▶ Building and pushing frontend..."
 FRONTEND_REPO=$(tf "['ecr_repository_urls']['value']['frontend']")
 finch build \
-  --build-arg "NEXT_PUBLIC_IDENTITY_URL=https://identity.${DOMAIN}" \
-  --build-arg "NEXT_PUBLIC_CATALOG_URL=https://catalog.${DOMAIN}" \
-  --build-arg "NEXT_PUBLIC_UPLOAD_URL=https://upload.${DOMAIN}" \
-  --build-arg "NEXT_PUBLIC_STREAMING_URL=https://streaming.${DOMAIN}" \
-  --build-arg "NEXT_PUBLIC_SOCIAL_URL=https://social.${DOMAIN}" \
-  --build-arg "NEXT_PUBLIC_SEARCH_URL=https://search.${DOMAIN}" \
   --build-arg "NEXT_PUBLIC_SITE_URL=https://${DOMAIN}" \
   --build-arg "NEXT_PUBLIC_CDN_URL=https://cdn.${DOMAIN}" \
   -t "${FRONTEND_REPO}:${TAG}" \
@@ -234,11 +228,21 @@ finch build \
 finch push "${FRONTEND_REPO}:${TAG}"
 
 echo "  → frontend"
+# Service addresses are RUNTIME env, not build args, and are in-cluster Service DNS rather than public
+# hostnames: the browser calls the frontend's own origin and `app/api/svc` forwards from here. That
+# keeps service traffic inside the VPC, means one authenticated host instead of one per service, and
+# keeps these addresses out of the client bundle.
 helm upgrade --install frontend "$ROOT/helm/rewind-service" \
   -f "$ROOT/helm/values/frontend.yaml" \
   --namespace rewind \
   --set image.repository="$FRONTEND_REPO" \
   --set image.tag="$TAG" \
+  --set "env[0].name=IDENTITY_URL,env[0].value=http://identity:3000" \
+  --set "env[1].name=CATALOG_URL,env[1].value=http://video-catalog:3000" \
+  --set "env[2].name=UPLOAD_URL,env[2].value=http://upload:3000" \
+  --set "env[3].name=STREAMING_URL,env[3].value=http://streaming:3000" \
+  --set "env[4].name=SOCIAL_URL,env[4].value=http://social:3000" \
+  --set "env[5].name=SEARCH_URL,env[5].value=http://search:3000" \
   --wait --timeout 300s
 
 # --- Canary ---

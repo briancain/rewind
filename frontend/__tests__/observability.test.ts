@@ -41,6 +41,19 @@ describe("isKnownRoute", () => {
     expect(isKnownRoute("/watch/abc/extra")).toBe(false);
   });
 
+  // The API proxy is variable-depth, so the matcher can't be a plain segment-count comparison.
+  it("matches a catch-all route at any depth", () => {
+    expect(isKnownRoute("/api/svc/identity/me")).toBe(true);
+    expect(isKnownRoute("/api/svc/social/videos/abc-123/stats")).toBe(true);
+    expect(isKnownRoute("/api/svc/catalog/videos/a/b/c/d/e")).toBe(true);
+  });
+
+  it("requires at least one segment for a required catch-all", () => {
+    // Next's `[...path]` (as opposed to `[[...path]]`) does not match zero segments.
+    expect(isKnownRoute("/api/svc/identity")).toBe(false);
+    expect(isKnownRoute("/api/svc")).toBe(false);
+  });
+
   it("ignores a trailing slash so Next's redirect isn't logged as a 404", () => {
     expect(isKnownRoute("/login/")).toBe(true);
   });

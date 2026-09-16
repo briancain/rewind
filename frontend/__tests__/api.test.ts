@@ -1,9 +1,47 @@
 import { serviceUrl } from "@/lib/api";
+import { UPSTREAMS, isServiceName } from "@/lib/upstreams";
 
 describe("api helper", () => {
-  it("constructs service URLs correctly", () => {
-    expect(serviceUrl("identity", "/me")).toBe("http://localhost:8080/me");
-    expect(serviceUrl("catalog", "/videos/feed")).toBe("http://localhost:8081/videos/feed");
-    expect(serviceUrl("search", "/search?q=test")).toBe("http://localhost:8085/search?q=test");
+  // The browser must only ever address this app's own origin: the platform is served from a single
+  // authenticated host, and a cross-origin fetch to a per-service hostname could not complete the
+  // identity-provider redirect that host would demand.
+  it("builds same-origin proxy paths, never absolute service URLs", () => {
+    expect(serviceUrl("identity", "/me")).toBe("/api/svc/identity/me");
+    expect(serviceUrl("catalog", "/videos/feed")).toBe("/api/svc/catalog/videos/feed");
+    expect(serviceUrl("search", "/search?q=test")).toBe("/api/svc/search/search?q=test");
+  });
+
+  it("emits no absolute URL for any service", () => {
+    for (const service of Object.keys(UPSTREAMS)) {
+      expect(serviceUrl(service, "/x")).toMatch(/^\/api\/svc\//);
+    }
+  });
+});
+
+describe("upstream allowlist", () => {
+  it("accepts exactly the known services", () => {
+    expect(Object.keys(UPSTREAMS).sort()).toEqual([
+      "catalog",
+      "identity",
+      "search",
+      "social",
+      "streaming",
+      "upload",
+    ]);
+  });
+
+  // The proxy takes the service name from the request path, so this guard is what stops it being a
+  // server-side request forgery primitive.
+  it.each(["", "nope", "http://169.254.169.254", "../identity", "constructor", "toString"])(
+    "rejects %p as a service name",
+    (candidate) => {
+      expect(isServiceName(candidate)).toBe(false);
+    }
+  );
+
+  it("defaults every upstream to a local port so dev and integration runs need no config", () => {
+    for (const url of Object.values(UPSTREAMS)) {
+      expect(url).toMatch(/^http:\/\/localhost:\d+$/);
+    }
   });
 });

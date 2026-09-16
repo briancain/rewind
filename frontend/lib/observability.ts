@@ -31,6 +31,7 @@ export const KNOWN_ROUTES = [
   "/account",
   "/api/health",
   "/api/playback-error",
+  "/api/svc/[service]/[...path]",
   "/channel/[id]",
   "/health",
   "/history",
@@ -62,6 +63,32 @@ function normalize(pathname: string): string {
   return pathname;
 }
 
+/**
+ * Match one App Router pattern against a request's segments.
+ *
+ * Three kinds of segment: a literal, a dynamic `[x]` matching exactly one, and a catch-all
+ * `[...x]` matching all remaining segments (Next requires at least one; the `[[...x]]` optional
+ * form matches zero or more). The catch-all case is why this can't be a plain length-equality
+ * check — the API proxy route is variable-depth.
+ */
+function matchesRoute(routeParts: string[], parts: string[]): boolean {
+  for (let i = 0; i < routeParts.length; i++) {
+    const routePart = routeParts[i];
+
+    if (routePart.startsWith("[...") || routePart.startsWith("[[...")) {
+      // Consumes everything left. Optional form also matches nothing.
+      return routePart.startsWith("[[") ? true : parts.length > i;
+    }
+    if (i >= parts.length) return false;
+    if (routePart.startsWith("[")) {
+      if (parts[i].length === 0) return false;
+    } else if (routePart !== parts[i]) {
+      return false;
+    }
+  }
+  return parts.length === routeParts.length;
+}
+
 /** True if `pathname` will be served by a route or public file — i.e. will NOT 404. */
 export function isKnownRoute(pathname: string): boolean {
   const path = normalize(pathname);
@@ -71,13 +98,7 @@ export function isKnownRoute(pathname: string): boolean {
   if (PUBLIC_FILES.has(path)) return true;
 
   const parts = segments(path);
-  return KNOWN_ROUTES.some((route) => {
-    const routeParts = segments(route);
-    if (routeParts.length !== parts.length) return false;
-    return routeParts.every((part, i) =>
-      part.startsWith("[") ? parts[i].length > 0 : part === parts[i]
-    );
-  });
+  return KNOWN_ROUTES.some((route) => matchesRoute(segments(route), parts));
 }
 
 export type NotFoundLogRecord = {

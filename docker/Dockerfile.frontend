@@ -1,13 +1,12 @@
 FROM node:22-slim AS builder
 
-ARG NEXT_PUBLIC_IDENTITY_URL
-ARG NEXT_PUBLIC_CATALOG_URL
-ARG NEXT_PUBLIC_UPLOAD_URL
-ARG NEXT_PUBLIC_STREAMING_URL
-ARG NEXT_PUBLIC_SOCIAL_URL
-ARG NEXT_PUBLIC_SEARCH_URL
 # Link-preview (Open Graph) metadata on the watch page: the frontend's own origin for og:url and
-# the content-CDN origin for the public og:image thumbnail. Inlined at build like the service URLs.
+# the content-CDN origin for the public og:image thumbnail. These are the only public origins the
+# app needs, so they stay build-time inlined.
+#
+# The per-service URLs that used to be inlined here are gone. The browser now calls this app's own
+# origin and `app/api/svc` forwards to each service inside the cluster, so those addresses are
+# runtime, server-side env (set by scripts/deploy.sh) and must never reach the client bundle.
 ARG NEXT_PUBLIC_SITE_URL
 ARG NEXT_PUBLIC_CDN_URL
 

@@ -1,0 +1,35 @@
+// Upstream addresses for the API proxy in `app/api/svc`. SERVER-ONLY BY DESIGN.
+//
+// These are deliberately NOT `NEXT_PUBLIC_*`. A `NEXT_PUBLIC_` value is inlined into the client
+// bundle, which is exactly what we are moving away from: the browser used to call six public
+// per-service hostnames directly, and that cannot work behind an edge-authenticating load balancer,
+// because the auth session cookie is scoped to a single host and a cross-origin `fetch` cannot
+// follow an identity-provider redirect. The browser now only ever calls this app's own origin.
+//
+// Defaults are the ports `scripts/dev.sh` starts, so `npm run dev` and the local integration stack
+// work with no configuration and exercise the same proxy path the cluster uses. In the cluster,
+// `scripts/deploy.sh` sets each of these to the in-namespace Service DNS name, so service traffic
+// stays inside the VPC and never traverses the load balancer at all.
+
+export const UPSTREAMS = {
+  identity: process.env.IDENTITY_URL || "http://localhost:8080",
+  catalog: process.env.CATALOG_URL || "http://localhost:8081",
+  upload: process.env.UPLOAD_URL || "http://localhost:8082",
+  streaming: process.env.STREAMING_URL || "http://localhost:8083",
+  social: process.env.SOCIAL_URL || "http://localhost:8084",
+  search: process.env.SEARCH_URL || "http://localhost:8085",
+} as const;
+
+export type ServiceName = keyof typeof UPSTREAMS;
+
+/**
+ * Allowlist guard. The proxy reads the service name out of the request path, so without this it
+ * would be a server-side request forgery primitive — any caller could name an arbitrary upstream.
+ * Only these six keys resolve to an address; anything else is a 404 before any fetch happens.
+ *
+ * Uses `hasOwnProperty` rather than `in` so inherited `Object.prototype` keys (`constructor`,
+ * `toString`, …) can't be smuggled through as service names.
+ */
+export function isServiceName(value: string): value is ServiceName {
+  return Object.prototype.hasOwnProperty.call(UPSTREAMS, value);
+}
