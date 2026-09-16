@@ -50,6 +50,8 @@ spec:
               env:
                 - name: CANARY_DOMAIN
                   value: {{ $.Values.config.domain | quote }}
+                - name: CANARY_IN_CLUSTER
+                  value: {{ $.Values.config.inCluster | quote }}
                 - name: CANARY_REGION
                   value: {{ $.Values.config.region | quote }}
                 - name: AWS_DEFAULT_REGION

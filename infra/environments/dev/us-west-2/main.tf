@@ -293,7 +293,7 @@ module "observability" {
   # suspended, so this is empty: a suspended tier emits nothing and its freshness alarm would fire
   # forever. Restore `{ shallow = 3600 }` (and `deep = 86400` if deep is scheduled) when the CronJobs
   # are un-suspended. Interval seconds = the cadence.
-  canary_freshness = {}
+  canary_freshness = { shallow = 3600 }
 }
 
 provider "kubernetes" {

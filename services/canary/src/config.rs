@@ -6,9 +6,9 @@ use std::time::Duration;
 
 /// Base URLs for each backend service the canary calls.
 ///
-/// In the cloud each service is a public subdomain of `${DOMAIN}` (the exact subdomains the
-/// frontend and ALB ingress use — see `scripts/deploy.sh`). Locally they are the fixed `dev.sh`
-/// ports.
+/// In the cloud the canary runs inside the cluster and calls each service's Kubernetes Service
+/// directly. Locally they are the fixed `dev.sh` ports. `cloud()` addresses per-service public
+/// hostnames and is kept for a deployment that exposes them; this one does not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoints {
     pub identity: String,
@@ -30,6 +30,26 @@ impl Endpoints {
             streaming: format!("https://streaming.{d}"),
             social: format!("https://social.{d}"),
             search: format!("https://search.{d}"),
+        }
+    }
+
+    /// In-cluster endpoints: each service's Kubernetes Service, reached from inside the cluster.
+    ///
+    /// This is what the cloud CronJobs use. The public hostnames are no longer an option for a
+    /// scheduled job: the platform is served from a single hostname that authenticates every request
+    /// at the edge, and a CronJob cannot complete an interactive login. Calling the Services directly
+    /// also means the canary is testing the services rather than the gate in front of them — the
+    /// public path is still covered, by the DNS assertions, which need no session.
+    ///
+    /// Note `video-catalog`: the Service name does not match the `catalog` key used everywhere else.
+    pub fn in_cluster() -> Self {
+        Self {
+            identity: "http://identity:3000".into(),
+            catalog: "http://video-catalog:3000".into(),
+            upload: "http://upload:3000".into(),
+            streaming: "http://streaming:3000".into(),
+            social: "http://social:3000".into(),
+            search: "http://search:3000".into(),
         }
     }
 
@@ -123,15 +143,23 @@ fn account_from_env(email_key: &str, password_key: &str) -> Option<Account> {
 }
 
 impl CanaryConfig {
-    /// Resolve config from the environment. `CANARY_DOMAIN` (set in cloud) selects cloud endpoints;
-    /// absent → local `dev.sh` endpoints.
+    /// Resolve config from the environment.
+    ///
+    /// Endpoint selection is deliberately separate from `CANARY_DOMAIN`. `CANARY_IN_CLUSTER` picks
+    /// the Kubernetes Services, while `CANARY_DOMAIN` stays set so the checks that genuinely need a
+    /// public hostname — the DNS and region-routing assertions, and the CDN manifest base — still
+    /// have one. Without a domain and without in-cluster mode, the local `dev.sh` ports are used.
     pub fn from_env() -> Self {
         let domain = std::env::var("CANARY_DOMAIN")
             .ok()
             .filter(|s| !s.trim().is_empty());
-        let endpoints = match &domain {
-            Some(d) => Endpoints::cloud(d),
-            None => Endpoints::local(),
+        let endpoints = if env_bool("CANARY_IN_CLUSTER", false) {
+            Endpoints::in_cluster()
+        } else {
+            match &domain {
+                Some(d) => Endpoints::cloud(d),
+                None => Endpoints::local(),
+            }
         };
 
         let region = env_or("CANARY_REGION", &env_or("AWS_REGION", "us-west-2"));
@@ -193,13 +221,17 @@ impl CanaryConfig {
             .map(|d| format!("{}.{}", self.region, d.trim().trim_end_matches('/')))
     }
 
-    /// A latency-routed host to validate routing against: the `catalog` service subdomain, which
-    /// the canary's other steps also traverse (covered by the `*.<domain>` latency record). `None`
-    /// in local mode. Returns the bare host (no scheme) for DNS resolution.
+    /// The latency-routed host to validate routing against: the apex itself, which is the one public
+    /// hostname the platform serves and the only latency-routed record. `None` in local mode. Returns
+    /// the bare host (no scheme) for DNS resolution.
+    ///
+    /// This is a DNS-only assertion, so it still works with the apex behind an authenticating edge —
+    /// resolving a name needs no session. It is also the canary's only remaining check of the public
+    /// path, now that the request steps address the services inside the cluster.
     pub fn latency_host(&self) -> Option<String> {
         self.domain
             .as_ref()
-            .map(|d| format!("catalog.{}", d.trim().trim_end_matches('/')))
+            .map(|d| d.trim().trim_end_matches('/').to_string())
     }
 }
 
@@ -239,6 +271,27 @@ mod tests {
         assert_eq!(ep.identity, "http://localhost:8080");
         assert_eq!(ep.catalog, "http://localhost:8081");
         assert_eq!(ep.search, "http://localhost:8085");
+    }
+
+    #[test]
+    fn in_cluster_endpoints_address_the_kubernetes_services() {
+        let ep = Endpoints::in_cluster();
+        assert_eq!(ep.identity, "http://identity:3000");
+        // The Service is named `video-catalog`, not `catalog`.
+        assert_eq!(ep.catalog, "http://video-catalog:3000");
+        assert_eq!(ep.search, "http://search:3000");
+        // Nothing may address the public host: it authenticates every request and a scheduled job
+        // cannot complete an interactive login.
+        for (_, url) in ep.all() {
+            assert!(
+                url.starts_with("http://"),
+                "{url} must be plain in-cluster HTTP"
+            );
+            assert!(
+                !url.contains('.'),
+                "{url} must be a Service name, not a hostname"
+            );
+        }
     }
 
     #[test]
@@ -325,7 +378,8 @@ mod tests {
         );
         assert_eq!(
             cfg.latency_host().as_deref(),
-            Some("catalog.watch.example.dev")
+            // The apex, not a per-service subdomain: it is the only latency-routed record.
+            Some("watch.example.dev")
         );
     }
 

@@ -20,7 +20,8 @@ credentialsSecret: canary-credentials
 
 # Shared canary configuration (env vars). Cloud values; deploy.sh overrides the blanks.
 config:
-  domain: ""        # CANARY_DOMAIN -> https://{service}.{domain}
+  domain: ""        # CANARY_DOMAIN — used by the DNS/region-routing checks and the CDN base
+  inCluster: "true" # CANARY_IN_CLUSTER — call the Services directly; the public host requires a login
   region: us-west-2
   cdnBase: ""       # CANARY_CDN_BASE for the seeded video's manifest_url
   tablePrefix: ""
