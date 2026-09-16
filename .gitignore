@@ -32,6 +32,12 @@ override.tf.json
 *_override.tf
 *_override.tf.json
 
+# Deployment-specific Terraform overlays. These wire a root to identity providers and other
+# environment-specific endpoints, so they are not committed. Tracked files must keep working with an
+# overlay absent — anything an overlay adds declares its own variables inside the overlay, so
+# deleting it removes the feature without leaving dangling references.
+*.overlay.tf
+
 # Docker / Finch
 .docker/
 
