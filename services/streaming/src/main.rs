@@ -1,6 +1,64 @@
 use axum::{routing::get, Router};
 use shared::{config::ServiceConfig, health::health_check};
-use streaming::{handlers, state::AppState};
+use std::sync::Arc;
+use streaming::{
+    handlers,
+    signing::PolicySigner,
+    state::{AppState, CdnSigning},
+};
+
+/// Load the CDN signing key, if this deployment has one.
+///
+/// Returns `None` when unconfigured or unreadable rather than failing startup: the CDN decides
+/// whether unsigned requests are served, so a signing problem should not also take the service down.
+/// The secret holds both halves of what's needed — the key and the id the CDN knows it by — so they
+/// cannot drift apart.
+async fn load_cdn_signing() -> Option<CdnSigning> {
+    let secret_id = std::env::var("CDN_SIGNING_SECRET_ID")
+        .ok()
+        .filter(|s| !s.is_empty())?;
+    let cookie_domain = std::env::var("CDN_COOKIE_DOMAIN")
+        .ok()
+        .filter(|s| !s.is_empty())?;
+    let ttl_secs = std::env::var("CDN_COOKIE_TTL_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3600);
+
+    // The shared base config carries the project's timeout settings, so a hung secret read can't
+    // stall startup indefinitely.
+    let config = shared::aws::base_config().await;
+    let client = aws_sdk_secretsmanager::Client::new(&config);
+    let value = match client.get_secret_value().secret_id(&secret_id).send().await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!("could not read the CDN signing secret: {e}");
+            return None;
+        }
+    };
+    let parsed: serde_json::Value = serde_json::from_str(value.secret_string()?).ok()?;
+    let private_key = parsed.get("private_key")?.as_str()?;
+    let key_pair_id = parsed.get("key_pair_id")?.as_str()?;
+    if key_pair_id.is_empty() {
+        tracing::error!("the CDN signing secret has no key id; not signing");
+        return None;
+    }
+
+    match PolicySigner::new(key_pair_id, private_key) {
+        Ok(signer) => {
+            tracing::info!("CDN policy signing enabled (ttl {}s)", ttl_secs);
+            Some(CdnSigning {
+                signer,
+                cookie_domain,
+                ttl_secs,
+            })
+        }
+        Err(e) => {
+            tracing::error!("CDN signing key could not be parsed: {e}");
+            None
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() {
@@ -13,7 +71,14 @@ async fn main() {
 
     let bucket = std::env::var("VIDEO_BUCKET").unwrap_or_else(|_| "rewind-videos".into());
 
-    let state = AppState { db, s3, bucket };
+    let cdn_signer = load_cdn_signing().await.map(Arc::new);
+
+    let state = AppState {
+        db,
+        s3,
+        bucket,
+        cdn_signer,
+    };
 
     let app = Router::new()
         .route("/health", get(health_check))

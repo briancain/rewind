@@ -127,6 +127,8 @@ async fn setup() -> Router {
         db,
         s3,
         bucket: "rewind-videos".into(),
+        // Unsigned: these tests assert delivery decisions, not cookie issuance.
+        cdn_signer: None,
     };
 
     Router::new()

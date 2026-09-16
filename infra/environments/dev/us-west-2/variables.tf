@@ -76,3 +76,11 @@ variable "create_ingress" {
   type        = bool
   default     = true
 }
+
+# Secret holding the private key that signs content-delivery viewer policies. Empty (the default)
+# means the CDN is served unsigned and the streaming service is granted no secret access.
+variable "cdn_signing_secret_name" {
+  description = "Name of the secret holding the CDN policy-signing private key. Empty to disable signed delivery."
+  type        = string
+  default     = ""
+}

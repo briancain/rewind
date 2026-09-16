@@ -27,7 +27,12 @@ export const dynamic = "force-dynamic";
 const FORWARDED_REQUEST_HEADERS = ["authorization", "content-type", "accept"] as const;
 
 /** Response headers passed back to the browser. The body's type matters; upstream hop-by-hop and
- *  caching headers do not, and `cache-control` is set explicitly below. */
+ *  caching headers do not, and `cache-control` is set explicitly below.
+ *
+ *  `set-cookie` is forwarded because a service may need to hand the browser a credential — the
+ *  content CDN's signed access cookie is issued this way. It is handled separately from the rest,
+ *  because a response can legitimately carry several and collapsing them into one header would
+ *  silently drop all but the last. */
 const FORWARDED_RESPONSE_HEADERS = ["content-type", "content-disposition"] as const;
 
 /** Bounded so a stalled service fails fast instead of holding a frontend worker open indefinitely.
@@ -82,6 +87,11 @@ async function proxy(
     for (const name of FORWARDED_RESPONSE_HEADERS) {
       const value = upstream.headers.get(name);
       if (value) out.set(name, value);
+    }
+    // Each cookie needs its own header. `getSetCookie` keeps them separate, where `get` would return
+    // them joined into one string that the browser then parses as a single malformed cookie.
+    for (const cookie of upstream.headers.getSetCookie?.() ?? []) {
+      out.append("set-cookie", cookie);
     }
     out.set("cache-control", "no-store");
 

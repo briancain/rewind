@@ -210,10 +210,16 @@ resource "aws_cloudfront_response_headers_policy" "hls_cors" {
   name = "rewind-${var.environment}-hls-cors"
 
   cors_config {
-    access_control_allow_credentials = false
+    # Must be true for the player to send the signed cookie and read the response. Permitted only
+    # because the allowed origin below is one exact host — the CORS spec forbids credentials with a
+    # wildcard origin, and so does CloudFront.
+    access_control_allow_credentials = true
 
+    # Explicit list, not "*": the CORS spec forbids a wildcard alongside credentials, and CloudFront
+    # rejects the combination outright. Range is the one that matters — the player issues byte-range
+    # requests for segments.
     access_control_allow_headers {
-      items = ["*"]
+      items = ["Origin", "Range", "Accept", "Content-Type"]
     }
     access_control_allow_methods {
       items = ["GET", "HEAD", "OPTIONS"]
@@ -222,8 +228,55 @@ resource "aws_cloudfront_response_headers_policy" "hls_cors" {
       items = ["https://${local.domain}"]
     }
 
+    # Range responses are opaque to the player unless it can read these back.
+    access_control_expose_headers {
+      items = ["Content-Length", "Content-Range", "Accept-Ranges"]
+    }
+
     origin_override = true
   }
+}
+
+# --- Signed access ------------------------------------------------------------------------------
+#
+# Two switches rather than one, because turning enforcement on before the signing service ships would
+# break playback: register the key first, then require it.
+#
+# Signed COOKIES rather than signed URLs: an HLS stream is a manifest plus many segment requests that
+# the player derives from relative paths, so per-URL signing would mean rewriting manifests. One
+# cookie carrying a wildcard policy covers every request for a video.
+
+variable "signing_public_key_pem" {
+  description = "PEM-encoded RSA public key whose private half signs viewer policies. Empty means no key is registered. The public half is not sensitive; the private half lives in a secret read by the service that issues cookies."
+  type        = string
+  default     = ""
+}
+
+variable "require_signed_access" {
+  description = "Whether the distribution rejects requests without a valid signature. Requires signing_public_key_pem, and requires that whatever issues the cookies is already deployed — otherwise playback breaks."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.require_signed_access || var.signing_public_key_pem != ""
+    error_message = "require_signed_access needs signing_public_key_pem: there is nothing to trust otherwise."
+  }
+}
+
+resource "aws_cloudfront_public_key" "signing" {
+  count = var.signing_public_key_pem == "" ? 0 : 1
+
+  name        = "rewind-${var.environment}-cdn-signing"
+  encoded_key = var.signing_public_key_pem
+  comment     = "Verifies viewer policies signed by the streaming service."
+}
+
+resource "aws_cloudfront_key_group" "signing" {
+  count = var.signing_public_key_pem == "" ? 0 : 1
+
+  name    = "rewind-${var.environment}-cdn-signing"
+  items   = [aws_cloudfront_public_key.signing[0].id]
+  comment = "Key group trusted by the videos distribution."
 }
 
 resource "aws_cloudfront_distribution" "videos" {
@@ -295,6 +348,11 @@ resource "aws_cloudfront_distribution" "videos" {
     cache_policy_id            = "658327ea-f89d-4fab-a63d-7e88639e58f6"
     origin_request_policy_id   = "88a5eaf4-2fd4-4709-b370-b4c650ea3fcf"
     response_headers_policy_id = aws_cloudfront_response_headers_policy.hls_cors.id
+
+    # Signature checking happens before the cache lookup, and the managed cache policy above does not
+    # include cookies in the cache key, so gating access this way does not fragment the cache per
+    # viewer. Empty = serve anyone.
+    trusted_key_groups = var.require_signed_access ? [aws_cloudfront_key_group.signing[0].id] : []
   }
 
   restrictions {

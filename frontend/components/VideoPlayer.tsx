@@ -59,6 +59,21 @@ export default function VideoPlayer({ streamUrl, posterUrl, onWatched, autoPlay,
   const mediaRef = useRef<HTMLVideoElement | null>(null);
   const isHls = streamUrl.endsWith(".m3u8");
 
+  // The content CDN grants access with a cookie, and a cross-origin media request omits cookies
+  // unless it is explicitly credentialed. `crossOrigin="use-credentials"` covers what the media
+  // element fetches itself; hls.js issues manifest and segment requests through its own loader, so it
+  // needs telling separately. This is set as a property rather than an attribute because the
+  // attribute is serialised as JSON and so cannot carry a function.
+  useEffect(() => {
+    const el = mediaRef.current as (HTMLVideoElement & { config?: unknown }) | null;
+    if (!el || !isHls) return;
+    el.config = {
+      xhrSetup: (xhr: XMLHttpRequest) => {
+        xhr.withCredentials = true;
+      },
+    };
+  }, [isHls, streamUrl]);
+
   // Count a view once playback passes 5s. Both <hls-video> and <video> are real media elements,
   // so the timeupdate listener is identical regardless of source type. Re-runs on source change
   // (a new surf channel) so each channel counts its own view.
@@ -112,7 +127,7 @@ export default function VideoPlayer({ streamUrl, posterUrl, onWatched, autoPlay,
       style={THEME}
     >
       {isHls ? (
-        <hls-video ref={mediaRef} slot="media" src={streamUrl} crossOrigin="" playsInline />
+        <hls-video ref={mediaRef} slot="media" src={streamUrl} crossOrigin="use-credentials" playsInline />
       ) : (
         <video ref={mediaRef} slot="media" src={streamUrl} crossOrigin="" playsInline />
       )}

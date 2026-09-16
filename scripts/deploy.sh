@@ -128,10 +128,16 @@ for svc in "${SERVICES[@]}"; do
       # The transcode->search /index shim is retained only for local dev (see scripts/dev.sh).
       ;;
     streaming)
+      # CDN_SIGNING_SECRET_ID + CDN_COOKIE_DOMAIN enable signed delivery: the service signs a policy
+      # scoped to the video it just authorised and returns it as a cookie. The cookie domain is the
+      # app's own host, which is a parent of the CDN host — a response can only set cookies for its
+      # own host or a parent, never for a subdomain. Leave both unset to serve the CDN unsigned.
       SETS+=(
         --set "env[0].name=TABLE_PREFIX,env[0].value=${TABLE_PREFIX}"
         --set "env[1].name=VIDEO_BUCKET,env[1].value=${BUCKET_VIDEOS}"
         --set "env[2].name=AWS_DEFAULT_REGION,env[2].value=${REGION}"
+        --set "env[3].name=CDN_SIGNING_SECRET_ID,env[3].value=${CDN_SIGNING_SECRET_ID:-}"
+        --set "env[4].name=CDN_COOKIE_DOMAIN,env[4].value=${CDN_COOKIE_DOMAIN:-$DOMAIN}"
       ) ;;
     social)
       SETS+=(

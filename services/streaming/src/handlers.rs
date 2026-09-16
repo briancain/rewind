@@ -1,18 +1,18 @@
 use axum::{
     extract::{Path, State},
-    http::HeaderMap,
+    http::{header::SET_COOKIE, HeaderMap, HeaderValue},
     Json,
 };
 use shared::error::AppError;
 
-use crate::{models::StreamUrlResponse, repo, state::AppState};
+use crate::{models::StreamUrlResponse, repo, signing, state::AppState};
 use shared::video::{VideoStatus, Visibility};
 
 /// How to deliver a video's bytes to the player.
 #[derive(Debug, PartialEq)]
 pub enum Delivery {
-    /// Serve this URL directly (a CloudFront HLS manifest). The CDN gates nothing, so this is only
-    /// used for public/unlisted videos.
+    /// Serve this URL directly (an HLS manifest on the content CDN). Access is granted by a
+    /// short-lived signed cookie issued alongside it, scoped to this video's prefix.
     Manifest(String),
     /// Presign the progressive MP4 from S3. Used for private videos (owner-only, gated by this
     /// service before the short-lived URL is issued) and as the legacy/local fallback.
@@ -20,8 +20,8 @@ pub enum Delivery {
 }
 
 /// Decide delivery from a video's visibility and whether it has an HLS manifest.
-/// - private               -> always PresignMp4 (secure: the URL is issued only after the owner
-///   check, and is short-lived — CloudFront would expose a stable, guessable path).
+/// - private               -> always PresignMp4. The path on the CDN is stable, and keeping private
+///   videos off it entirely means their bytes are never reachable by a cookie at all.
 /// - public/unlisted + HLS -> Manifest (CloudFront).
 /// - otherwise             -> PresignMp4 (legacy progressive uploads, local dev).
 pub fn decide_delivery(visibility: Visibility, manifest_url: Option<String>) -> Delivery {
@@ -75,7 +75,7 @@ pub async fn stream_url(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(video_id): Path<String>,
-) -> Result<Json<StreamUrlResponse>, AppError> {
+) -> Result<(HeaderMap, Json<StreamUrlResponse>), AppError> {
     let access = repo::get_video_access_info(&state.db, &video_id).await?;
 
     // Enforce access control. A soft-deleted video is a tombstone — treat it as not found.
@@ -98,8 +98,14 @@ pub async fn stream_url(
 
     let manifest_url = repo::get_video_manifest_url(&state.db, &video_id).await?;
 
+    // Cookies are only issued on the CDN path, and only for the video just authorised above — the
+    // policy is scoped to its prefix, so one video's cookie grants nothing for another.
+    let mut headers = HeaderMap::new();
     let url = match decide_delivery(visibility, manifest_url) {
-        Delivery::Manifest(m) => m,
+        Delivery::Manifest(m) => {
+            issue_cdn_cookies(&state, &m, &mut headers);
+            m
+        }
         Delivery::PresignMp4 => match repo::get_video_s3_key(&state.db, &video_id).await? {
             Some(s3_key) => repo::presign_get_url(&state.s3, &state.bucket, &s3_key).await?,
             // No manifest and no playable object: distinguish "still processing" (409, client
@@ -109,11 +115,50 @@ pub async fn stream_url(
         },
     };
 
-    Ok(Json(StreamUrlResponse {
-        video_id,
-        url,
-        expires_in_secs: repo::expiry_secs(),
-    }))
+    Ok((
+        headers,
+        Json(StreamUrlResponse {
+            video_id,
+            url,
+            expires_in_secs: repo::expiry_secs(),
+        }),
+    ))
+}
+
+/// Attach signed-cookie headers for `manifest_url`, if signing is configured.
+///
+/// Failure is deliberately non-fatal: the response is still useful, and whether an unsigned request
+/// is served is the CDN's decision, not this service's. A hard failure here would take playback down
+/// for a signing problem even while the CDN is still accepting unsigned requests.
+fn issue_cdn_cookies(state: &AppState, manifest_url: &str, headers: &mut HeaderMap) {
+    let Some(cfg) = state.cdn_signer.as_ref() else {
+        return;
+    };
+    let Some(resource) = signing::resource_for_manifest(manifest_url) else {
+        tracing::warn!("manifest url has no scopable prefix; serving without a signed cookie");
+        return;
+    };
+    let expires_at = chrono::Utc::now().timestamp() + cfg.ttl_secs;
+
+    match cfg.signer.sign(&resource, expires_at) {
+        Ok(cookies) => {
+            for cookie in cookies {
+                // HttpOnly: the player never reads these from script, only the browser attaches
+                // them. SameSite=Lax is enough because the CDN is a subdomain of the app's own site.
+                let value = format!(
+                    "{}={}; Domain={}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={}",
+                    cookie.name, cookie.value, cfg.cookie_domain, cfg.ttl_secs
+                );
+                match HeaderValue::from_str(&value) {
+                    Ok(v) => {
+                        headers.append(SET_COOKIE, v);
+                    }
+                    Err(_) => tracing::warn!("signed cookie was not a valid header value"),
+                }
+            }
+        }
+        Err(e) => tracing::warn!("could not sign a viewer policy: {e}"),
+    }
 }
 
 pub async fn thumbnail_url(

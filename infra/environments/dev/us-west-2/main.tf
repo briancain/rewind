@@ -252,6 +252,14 @@ module "waf" {
   default_action = var.waf_default_action
 }
 
+# Looked up by name so each region resolves its own replica of the secret; a replicated secret is a
+# separate resource per region with its own ARN.
+data "aws_secretsmanager_secret" "cdn_signing" {
+  count = var.cdn_signing_secret_name == "" ? 0 : 1
+
+  name = var.cdn_signing_secret_name
+}
+
 module "irsa" {
   source = "../../../modules/irsa"
 
@@ -262,6 +270,8 @@ module "irsa" {
   s3_bucket_arns         = module.regional_data.s3_bucket_arns
   sqs_queue_arn          = module.regional_data.sqs_queue_arn
   search_index_queue_arn = module.regional_data.search_index_queue_arn
+
+  cdn_signing_secret_arn = try(one(data.aws_secretsmanager_secret.cdn_signing).arn, "")
 
   mediaconvert_role_arn           = module.regional_data.mediaconvert_role_arn
   transcode_completions_queue_arn = module.regional_data.transcode_completions_queue_arn

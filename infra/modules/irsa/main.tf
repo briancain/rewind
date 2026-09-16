@@ -24,6 +24,14 @@ variable "dynamodb_table_arns" {
   type        = map(string)
 }
 
+# Secret holding the private key used to sign content-delivery viewer policies. Empty (the default)
+# means no signing key is configured and the streaming service is granted no secret access at all.
+variable "cdn_signing_secret_arn" {
+  description = "ARN of the secret holding the CDN policy-signing private key. Empty to omit the grant."
+  type        = string
+  default     = ""
+}
+
 variable "s3_bucket_arns" {
   description = "Map of S3 bucket ARNs"
   type        = map(string)
@@ -168,7 +176,7 @@ locals {
 
     streaming = jsonencode({
       Version = "2012-10-17"
-      Statement = [
+      Statement = concat([
         {
           Effect   = "Allow"
           Action   = ["s3:GetObject"]
@@ -179,7 +187,16 @@ locals {
           Action   = ["dynamodb:GetItem"]
           Resource = [var.dynamodb_table_arns["videos"], var.dynamodb_table_arns["sessions"]]
         },
-      ]
+        # Read-only, and only the one secret: the service needs the signing key at startup and never
+        # writes it. Replicated secrets are separate resources per region, so the wildcard suffix
+        # covers this region's replica as well as the primary.
+        ], var.cdn_signing_secret_arn == "" ? [] : [
+        {
+          Effect   = "Allow"
+          Action   = ["secretsmanager:GetSecretValue"]
+          Resource = ["${var.cdn_signing_secret_arn}*"]
+        },
+      ])
     })
 
     social = jsonencode({
