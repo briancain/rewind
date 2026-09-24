@@ -99,13 +99,13 @@ variable "web_acl_name" {
 }
 
 variable "waf_blocked_requests_threshold" {
-  description = "Total BlockedRequests (all rules, sum over 5 min) above which the WAF-blocking alarm fires. Set well above the routine scanner/bot-blocking baseline (managed-rule groups block internet background-radiation waves that can reach a few thousand in a 5-min window) so it only fires on a sustained blocking flood, not an ordinary scan. Real-user impact is tracked separately by the rate-limit-rule alarm."
+  description = "Total BlockedRequests (all rules, sum over 5 min) above which the WAF-blocking alarm fires. Set well above the routine scanner/bot-blocking baseline (managed-rule groups block internet background-radiation waves that can reach a few thousand in a 5-min window) so it only fires on a sustained blocking flood, not an ordinary scan. Possible rate-limiting of real users is a separate, and ambiguous, signal — see the rate-limit-rule alarm."
   type        = number
   default     = 3000
 }
 
 variable "waf_rate_limit_block_threshold" {
-  description = "Blocks by the WAF GLOBAL per-source-IP rate-based rule (sum over 5 min) above which the rate-limit alarm fires. Kept low relative to the aggregate blocked-requests threshold because a rate-limit block, unlike a managed-rule block, plausibly hits real users (shared NAT egress, a too-low limit) — so a modest sustained count is worth investigating. The auth-scoped rate rule has its own alarm/threshold."
+  description = "Blocks by the WAF GLOBAL per-source-IP rate-based rule (sum over 5 min) above which the rate-limit alarm fires. Kept low relative to the aggregate blocked-requests threshold because a rate-limit block is AMBIGUOUS where a managed-rule block is not: it is equally what a limit set too low for real users (shared NAT/corporate egress) looks like and what one high-volume scanner looks like, and the scanner is the more common cause of crossing a per-IP volume limit. So a modest sustained count earns a look at the WAF request logs, not an assumption of customer harm. Raise this value when a scanner makes it chatty — never block the source's addresses. The auth-scoped rate rule has its own alarm/threshold."
   type        = number
   default     = 100
 }
@@ -481,8 +481,9 @@ resource "aws_cloudwatch_metric_alarm" "alb_elb_5xx" {
 # — expected, benign, and bursty (a single scan wave can block a few thousand in one 5-min window).
 # So this is deliberately a HIGH, SUSTAINED alarm: it fires only when blocking stays above the
 # threshold across multiple periods (a real blocking flood / volumetric event), not on a lone scan
-# burst. The customer-facing question — "are we blocking real users?" — is answered by the
-# rate-limit-rule alarm below, NOT this aggregate (managed-rule blocks are almost never real users).
+# burst. The customer-facing question — "are we blocking real users?" — is not answered here (managed-rule
+# blocks are almost never real users); the rate-limit-rule alarm below is the closest signal, and even it
+# only narrows the question rather than settling it.
 # Dimensions: the web ACL (WebACL + Region); Rule = ALL aggregates every rule's blocks.
 resource "aws_cloudwatch_metric_alarm" "waf_blocking_spike" {
   alarm_name          = "${var.name}-waf-blocking-spike"
@@ -528,7 +529,7 @@ resource "aws_cloudwatch_metric_alarm" "waf_rate_limit_blocking" {
   period              = 300
   statistic           = "Sum"
   threshold           = var.waf_rate_limit_block_threshold
-  alarm_description   = "WAF rate-limit rule blocked > ${var.waf_rate_limit_block_threshold} requests in 5 min — real users may be getting rate-limited (NAT egress, too-low limit)"
+  alarm_description   = "WAF rate-limit rule blocked > ${var.waf_rate_limit_block_threshold} requests in 5 min — AMBIGUOUS, not confirmed user impact: equally a limit set too low for real users (shared NAT/corporate egress) or a single high-volume scanner, which is the more common cause. Confirm which from the WAF request logs (user agent, source spread) before treating it as customer harm"
   alarm_actions       = [local.ticket_topic_arn]
   treat_missing_data  = "notBreaching"
 
@@ -548,7 +549,7 @@ resource "aws_cloudwatch_metric_alarm" "waf_rate_limit_blocking" {
 # /register). Distinct in meaning from the two alarms above, which is why it is its own alarm rather
 # than being folded into the global rate-limit one:
 #   - the aggregate alarm means "we are blocking a lot" (usually scanners, benign),
-#   - the global rate-limit alarm means "we may be blocking real users" (a false-positive risk),
+#   - the global rate-limit alarm is ambiguous between a too-low limit and one high-volume scanner,
 #   - this one means "a single source is guessing credentials or invite codes fast enough to be
 #     throttled" — i.e. the control WORKED and an attack was blunted.
 # So it is informational-but-real rather than an outage: ticket severity, not page. Nothing is broken
