@@ -104,10 +104,16 @@ variable "waf_blocked_requests_threshold" {
   default     = 3000
 }
 
-variable "waf_rate_limit_block_threshold" {
-  description = "Blocks by the WAF GLOBAL per-source-IP rate-based rule (sum over 5 min) above which the rate-limit alarm fires. Kept low relative to the aggregate blocked-requests threshold because a rate-limit block is AMBIGUOUS where a managed-rule block is not: it is equally what a limit set too low for real users (shared NAT/corporate egress) looks like and what one high-volume scanner looks like, and the scanner is the more common cause of crossing a per-IP volume limit. So a modest sustained count earns a look at the WAF request logs, not an assumption of customer harm. Raise this value when a scanner makes it chatty — never block the source's addresses. The auth-scoped rate rule has its own alarm/threshold."
+variable "waf_scanner_sweep_threshold" {
+  description = "Requests matched by the COUNT-only WAF scanner-signature rule (sum over 5 min) above which the scanner-sweep alarm fires. This is the POSITIVE scanner signal: the rule matches only paths this platform never serves, so a match needs no corroboration to be read as hostile. Sized off measured traffic — routine background probing sits in the single digits per window with occasional bursts to ~250, while a real sweep holds 1800-2000 for many consecutive windows, so 500 sits an order of magnitude clear of the noise and 4x below an actual sweep."
   type        = number
-  default     = 100
+  default     = 500
+}
+
+variable "waf_rate_limit_block_threshold" {
+  description = "Blocks by the WAF GLOBAL per-source-IP rate-based rule (sum over 5 min) above which the rate-limit alarm fires. Deliberately HIGH: this alarm is not the scanner detector — scanner-sweep covers that positively, off the signature rule — so its only remaining job is the edge-403 blind spot, i.e. a limit set too low for real users behind one shared NAT/corporate egress. A sweep big enough to cross the per-IP limit produces low thousands of blocks per window, so a threshold below that turns this back into a scanner alarm that duplicates scanner-sweep and buries the case it exists for. Raise it further if a scanner still makes it chatty — never block the source's addresses."
+  type        = number
+  default     = 2000
 }
 
 variable "waf_auth_rate_limit_block_threshold" {
@@ -508,16 +514,62 @@ resource "aws_cloudwatch_metric_alarm" "waf_blocking_spike" {
   tags = var.tags
 }
 
+# Scanner sweep: the POSITIVE "someone is hammering us" signal, and the one to read first when WAF
+# alarms arrive together.
+#
+# Distinct from every other WAF alarm here in that it needs no interpretation. The other three measure
+# BLOCKS, which conflate who was blocked with why: the aggregate is dominated by managed-rule noise, and
+# the rate-limit rule fires on volume regardless of intent. This measures MATCHES of the signature rule,
+# whose patterns are only paths this platform never serves (PHP/ASP, WordPress, dotfiles, backups, editor
+# swap files) — so a match is definitionally hostile and a sustained wave of them is a sweep, full stop.
+#
+# Sustained (2 of 3) rather than single-period: one-off probes are constant background radiation and the
+# whole point is to fire on a sustained hammering, not on a lone bot testing one path.
+#
+# Ticket, not page: a sweep is not an outage. Every request it counts is being served a 403 or a 404 —
+# harm, if any, shows up in the 5xx/latency/canary alarms, which page in their own right.
+#
+# The rule stays COUNT-only upstream and is NOT promoted to block: that would also block authorized DAST
+# scanners. Detect and attribute, don't blanket-deny. The Rule dimension carries the WAF module's
+# `metric_name` for that rule, and CountedRequests (not BlockedRequests) is what a COUNT action emits.
+resource "aws_cloudwatch_metric_alarm" "waf_scanner_sweep" {
+  alarm_name          = "${var.name}-waf-scanner-sweep"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 3
+  datapoints_to_alarm = 2
+  metric_name         = "CountedRequests"
+  namespace           = "AWS/WAFV2"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = var.waf_scanner_sweep_threshold
+  alarm_description   = "WAF scanner-signature rule matched > ${var.waf_scanner_sweep_threshold} requests/5min in 2 of 3 periods — a vulnerability/secret-file sweep is hammering the platform. These paths are never served, so this is hostile by definition, not ambiguous. Not an outage: the requests are being refused. Attribute the source in the WAF request logs (clientIp, user agent, country)"
+  alarm_actions       = [local.ticket_topic_arn]
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    WebACL = var.web_acl_name
+    Region = var.region
+    Rule   = "${var.name}-scanner-signature"
+  }
+
+  tags = var.tags
+}
+
 # WAF signal: blocks attributed specifically to the per-source-IP rate-based rule. A sustained count
-# means *someone* is being 403'd at the edge, which is invisible to ALB/service 5xx.
+# means *someone* is being 403'd at the edge, which is invisible to ALB/service 5xx — that blind spot is
+# the entire reason this alarm exists, since no other alarm here can see an edge refusal.
 #
-# Read it as ambiguous, not as user impact. It is what a limit set too low for real users looks like
-# (many users behind one NAT or corporate egress), and equally what a single high-volume scanner looks
-# like — and the scanner is the more common cause of crossing a per-IP volume limit. Confirm which from
-# the WAF request logs (user agent and source spread) before treating it as customer harm; that
-# ambiguity is why it is not an input to the flood composite above.
+# It does NOT mean "a scanner is hammering us": scanner-sweep above owns that question positively, and
+# owns it better, because it keys off a signature rather than off volume. What is left for this alarm is
+# the one thing a signature cannot detect — a limit set too low for real users behind a shared
+# NAT/corporate egress, who are requesting real routes and so match nothing.
 #
-# Note the response to a scanner is to raise the threshold, never to block its addresses: blocking an
+# Hence the deliberately high threshold. The rate-based rule is evaluated before the load balancer's OIDC
+# action, so it cannot distinguish an authenticated user from an anonymous scanner; a low threshold
+# therefore just recreates scanner-sweep with worse precision and buries the real-user case in noise.
+#
+# Still not an input to the flood composite above: a rate-limit block is the edge working, not harm.
+# And the response to a scanner is to raise this threshold, never to block its addresses: blocking an
 # authorized scanner surfaces as its own compliance finding.
 # The Rule dimension value matches the rate-based rule's name in the WAF module ("rate-limit").
 resource "aws_cloudwatch_metric_alarm" "waf_rate_limit_blocking" {
@@ -529,7 +581,7 @@ resource "aws_cloudwatch_metric_alarm" "waf_rate_limit_blocking" {
   period              = 300
   statistic           = "Sum"
   threshold           = var.waf_rate_limit_block_threshold
-  alarm_description   = "WAF rate-limit rule blocked > ${var.waf_rate_limit_block_threshold} requests in 5 min — AMBIGUOUS, not confirmed user impact: equally a limit set too low for real users (shared NAT/corporate egress) or a single high-volume scanner, which is the more common cause. Confirm which from the WAF request logs (user agent, source spread) before treating it as customer harm"
+  alarm_description   = "WAF rate-limit rule blocked > ${var.waf_rate_limit_block_threshold} requests in 5 min — a single source IP is being 403'd at the edge in volume, which no 5xx or latency alarm can see. If waf-scanner-sweep is also firing this is that scanner and needs no action; if it is NOT, suspect a limit set too low for real users behind a shared NAT/corporate egress and check the WAF request logs for source spread and user agent"
   alarm_actions       = [local.ticket_topic_arn]
   treat_missing_data  = "notBreaching"
 
