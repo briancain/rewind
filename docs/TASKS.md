@@ -20,11 +20,6 @@ tracks work that isn't done yet.**
   transcode paths have no scheduled coverage. Deep is mutating (a real upload + a transcode job), so it
   was left suspended pending a cost/noise decision rather than a technical one.
 
-- [ ] **Follow-up: scanner-aware WAF metric filter.** Edge rate-limiting is no longer treated as
-  corroborating harm, so an authorized scan can't be reported as a flood. Still open is classifying
-  scanner traffic positively — a metric filter over the WAF log group (the user agent is captured) would
-  let the rate-limit alarm distinguish "limit too low for real users" from "one high-volume scanner".
-
 - [ ] **Signed-cookie ABR for private video.** Private video is still a presigned progressive MP4, so it
   has no adaptive bitrate. The signing machinery now exists (§10.13) and could be scoped per-viewer.
 
