@@ -69,6 +69,7 @@ async fn main() {
         .route("/logout", post(handlers::logout))
         .route("/change-password", post(handlers::change_password))
         .route("/me", get(handlers::me))
+        .route("/users", get(handlers::list_users))
         .route("/users/{id}", get(handlers::get_user))
         .with_state(state)
         .layer(shared::cors::permissive());

@@ -226,6 +226,7 @@ async fn setup() -> axum::Router {
             axum::routing::post(identity::handlers::change_password),
         )
         .route("/me", axum::routing::get(identity::handlers::me))
+        .route("/users", axum::routing::get(identity::handlers::list_users))
         .with_state(state)
 }
 
@@ -903,4 +904,72 @@ async fn change_password_invalidates_other_sessions() {
     // Current session (A) survives; the other session (B) is invalidated.
     assert_eq!(me_status(&app, &token_a).await, StatusCode::OK);
     assert_eq!(me_status(&app, &token_b).await, StatusCode::UNAUTHORIZED);
+}
+
+// --- batch public-profile lookup ---
+
+async fn get_json(app: &axum::Router, uri: &str) -> (StatusCode, Value) {
+    let resp = app
+        .clone()
+        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn list_users_returns_public_profiles_in_request_order() {
+    let app = setup().await;
+    let (_, a) = register(
+        &app,
+        &format!("batch-a-{}@example.com", uuid::Uuid::new_v4()),
+        "password123",
+    )
+    .await;
+    let (_, b) = register(
+        &app,
+        &format!("batch-b-{}@example.com", uuid::Uuid::new_v4()),
+        "password123",
+    )
+    .await;
+
+    let (status, body) = get_json(&app, &format!("/users?ids={b},nobody,{a},{b}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let users = body["users"].as_array().unwrap();
+    let ids: Vec<&str> = users
+        .iter()
+        .map(|u| u["user_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![b.as_str(), a.as_str()]);
+    // Only the public fields: no email, no password hash.
+    for u in users {
+        let keys: Vec<&String> = u.as_object().unwrap().keys().collect();
+        assert_eq!(keys.len(), 2, "unexpected fields in {u}");
+        assert_eq!(u["display_name"], "U");
+    }
+}
+
+#[tokio::test]
+async fn list_users_with_no_ids_is_empty() {
+    let app = setup().await;
+    let (status, body) = get_json(&app, "/users").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["users"], json!([]));
+}
+
+#[tokio::test]
+async fn list_users_rejects_more_than_the_batch_limit() {
+    let app = setup().await;
+    let ids: Vec<String> = (0..=shared::validate::MAX_BATCH_IDS)
+        .map(|i| format!("u{i}"))
+        .collect();
+    let (status, _) = get_json(&app, &format!("/users?ids={}", ids.join(","))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

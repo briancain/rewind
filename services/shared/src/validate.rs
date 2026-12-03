@@ -46,11 +46,61 @@ pub fn key_field(field: &str, value: &str) -> Result<(), AppError> {
     max_len(field, value, MAX_KEY_LEN)
 }
 
+/// The most ids one batch-read request may name: one DynamoDB `BatchGetItem` call.
+pub const MAX_BATCH_IDS: usize = 100;
+
+/// Parse a comma-separated id list (`?ids=a,b,c`) for a batch read. Blank entries are skipped and
+/// duplicates dropped (first occurrence wins, so order is kept); each id gets the `key_field` guard.
+/// An empty list is valid and reads nothing. More than `max` distinct ids is a 400, not a silent
+/// truncation, so a caller never mistakes a cut-off answer for a complete one.
+pub fn id_list(field: &str, raw: &str, max: usize) -> Result<Vec<String>, AppError> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        key_field(field, id)?;
+        if !ids.iter().any(|seen| seen == id) {
+            ids.push(id.to_string());
+        }
+    }
+    if ids.len() > max {
+        return Err(AppError::BadRequest(format!(
+            "{field} may name at most {max} ids"
+        )));
+    }
+    Ok(ids)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
+
+    #[test]
+    fn id_list_splits_trims_and_dedupes_in_order() {
+        let ids = id_list("ids", " b, a ,,b,c ", 10).unwrap();
+        assert_eq!(ids, vec!["b", "a", "c"]);
+    }
+
+    #[test]
+    fn id_list_of_nothing_is_empty_not_an_error() {
+        assert!(id_list("ids", "", 10).unwrap().is_empty());
+        assert!(id_list("ids", " , ,", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn id_list_counts_distinct_ids_against_the_limit() {
+        assert_eq!(id_list("ids", "a,a,a,b", 2).unwrap().len(), 2);
+        assert!(matches!(
+            id_list("ids", "a,b,c", 2),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn id_list_rejects_an_oversized_id() {
+        let long = "x".repeat(MAX_KEY_LEN + 1);
+        assert!(id_list("ids", &format!("a,{long}"), 10).is_err());
+    }
 
     #[test]
     fn non_empty_accepts_a_normal_value() {

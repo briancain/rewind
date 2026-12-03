@@ -75,18 +75,26 @@ locals {
   service_policies = {
     identity = jsonencode({
       Version = "2012-10-17"
-      Statement = [{
-        Effect = "Allow"
-        Action = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:UpdateItem"]
-        Resource = [
-          var.dynamodb_table_arns["users"],
-          "${var.dynamodb_table_arns["users"]}/index/*",
-          var.dynamodb_table_arns["sessions"],
-          "${var.dynamodb_table_arns["sessions"]}/index/*",
-          var.dynamodb_table_arns["invite_codes"],
-          var.dynamodb_table_arns["verification_tokens"],
-        ]
-      }]
+      Statement = [
+        {
+          Effect = "Allow"
+          Action = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:UpdateItem"]
+          Resource = [
+            var.dynamodb_table_arns["users"],
+            "${var.dynamodb_table_arns["users"]}/index/*",
+            var.dynamodb_table_arns["sessions"],
+            "${var.dynamodb_table_arns["sessions"]}/index/*",
+            var.dynamodb_table_arns["invite_codes"],
+            var.dynamodb_table_arns["verification_tokens"],
+          ]
+        },
+        {
+          # GET /users?ids=: public profiles for a list of users in one call.
+          Effect   = "Allow"
+          Action   = ["dynamodb:BatchGetItem"]
+          Resource = [var.dynamodb_table_arns["users"]]
+        },
+      ]
     })
 
     video-catalog = jsonencode({
@@ -201,19 +209,27 @@ locals {
 
     social = jsonencode({
       Version = "2012-10-17"
-      Statement = [{
-        Effect = "Allow"
-        Action = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:UpdateItem"]
-        Resource = [
-          var.dynamodb_table_arns["comments"],
-          var.dynamodb_table_arns["reactions"],
-          var.dynamodb_table_arns["video_stats"],
-          var.dynamodb_table_arns["comment_reactions"],
-          var.dynamodb_table_arns["view_history"],
-          "${var.dynamodb_table_arns["view_history"]}/index/*",
-          var.dynamodb_table_arns["sessions"],
-        ]
-      }]
+      Statement = [
+        {
+          Effect = "Allow"
+          Action = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:UpdateItem"]
+          Resource = [
+            var.dynamodb_table_arns["comments"],
+            var.dynamodb_table_arns["reactions"],
+            var.dynamodb_table_arns["video_stats"],
+            var.dynamodb_table_arns["comment_reactions"],
+            var.dynamodb_table_arns["view_history"],
+            "${var.dynamodb_table_arns["view_history"]}/index/*",
+            var.dynamodb_table_arns["sessions"],
+          ]
+        },
+        {
+          # GET /stats?ids=: stats for a list of videos in one call.
+          Effect   = "Allow"
+          Action   = ["dynamodb:BatchGetItem"]
+          Resource = [var.dynamodb_table_arns["video_stats"]]
+        },
+      ]
     })
 
     search = jsonencode({

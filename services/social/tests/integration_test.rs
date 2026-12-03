@@ -324,6 +324,10 @@ async fn setup() -> (Router, String) {
             axum::routing::get(social::handlers::get_stats),
         )
         .route(
+            "/stats",
+            axum::routing::get(social::handlers::get_stats_many),
+        )
+        .route(
             "/videos/{vid}/comments/{cid}/like",
             axum::routing::post(social::handlers::like_comment),
         )
@@ -839,4 +843,85 @@ async fn history_requires_auth() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+// --- batch stats ---
+
+async fn post_empty(app: &Router, uri: &str, token: Option<&str>) -> StatusCode {
+    let mut req = Request::builder().method("POST").uri(uri);
+    if let Some(t) = token {
+        req = req.header("authorization", format!("Bearer {}", t));
+    }
+    app.clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn batch_stats_match_single_stats_in_request_order() {
+    let (app, token) = setup().await;
+    let a = format!("vid-{}", uuid::Uuid::new_v4());
+    let b = format!("vid-{}", uuid::Uuid::new_v4());
+    let quiet = format!("vid-{}", uuid::Uuid::new_v4());
+
+    for _ in 0..2 {
+        post_empty(&app, &format!("/videos/{a}/view"), None).await;
+    }
+    post_empty(&app, &format!("/videos/{b}/view"), None).await;
+    assert_eq!(
+        post_empty(&app, &format!("/videos/{b}/like"), Some(&token)).await,
+        StatusCode::OK
+    );
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/stats?ids={b},{quiet},{a}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    let stats = body["stats"].as_array().unwrap();
+    let got: Vec<(&str, i64, i64)> = stats
+        .iter()
+        .map(|s| {
+            (
+                s["video_id"].as_str().unwrap(),
+                s["views"].as_i64().unwrap(),
+                s["likes"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (b.as_str(), 1, 1),
+            (quiet.as_str(), 0, 0),
+            (a.as_str(), 2, 0)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn batch_stats_rejects_more_than_the_batch_limit() {
+    let (app, _) = setup().await;
+    let ids: Vec<String> = (0..=shared::validate::MAX_BATCH_IDS)
+        .map(|i| format!("v{i}"))
+        .collect();
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/stats?ids={}", ids.join(",")))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }

@@ -123,13 +123,41 @@ pub async fn get_stats(db: &Client, video_id: &str) -> Result<StatsResponse, App
         .map_err(AppError::internal)?;
 
     let item = resp.item.unwrap_or_default();
-    Ok(StatsResponse {
+    Ok(stats_from_item(video_id, &item))
+}
+
+/// Stats for many videos in one round trip, in the order of `ids`. A video with no stats row yet
+/// gets zeros, the same answer `get_stats` gives for it.
+pub async fn get_stats_many(db: &Client, ids: &[String]) -> Result<Vec<StatsResponse>, AppError> {
+    let keys = ids
+        .iter()
+        .map(|id| HashMap::from([("video_id".to_string(), AttributeValue::S(id.clone()))]))
+        .collect();
+    let items =
+        shared::dynamo::batch_get(db, &shared::tables::table("video_stats"), keys, None).await?;
+    Ok(stats_for_ids(ids, &items))
+}
+
+/// Pair each requested id with its stats row, defaulting to zeros. Pure so it unit-tests without AWS.
+fn stats_for_ids(ids: &[String], items: &[HashMap<String, AttributeValue>]) -> Vec<StatsResponse> {
+    let by_id: HashMap<&str, &HashMap<String, AttributeValue>> = items
+        .iter()
+        .filter_map(|item| Some((item.get("video_id")?.as_s().ok()?.as_str(), item)))
+        .collect();
+    let empty = HashMap::new();
+    ids.iter()
+        .map(|id| stats_from_item(id, by_id.get(id.as_str()).copied().unwrap_or(&empty)))
+        .collect()
+}
+
+fn stats_from_item(video_id: &str, item: &HashMap<String, AttributeValue>) -> StatsResponse {
+    StatsResponse {
         video_id: video_id.into(),
-        likes: get_n(&item, "like"),
-        dislikes: get_n(&item, "dislike"),
-        views: get_n(&item, "views"),
-        comment_count: get_n(&item, "comment_count"),
-    })
+        likes: get_n(item, "like"),
+        dislikes: get_n(item, "dislike"),
+        views: get_n(item, "views"),
+        comment_count: get_n(item, "comment_count"),
+    }
 }
 
 // --- helpers ---
@@ -372,4 +400,28 @@ pub async fn delete_view_history_entry(
 
     shared::dynamo::delete_item(db, &shared::tables::table("view_history"), key).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(video_id: &str, views: i64, likes: i64) -> HashMap<String, AttributeValue> {
+        HashMap::from([
+            ("video_id".to_string(), AttributeValue::S(video_id.into())),
+            ("views".to_string(), AttributeValue::N(views.to_string())),
+            ("like".to_string(), AttributeValue::N(likes.to_string())),
+        ])
+    }
+
+    #[test]
+    fn stats_follow_request_order_and_zero_fill_missing_rows() {
+        let ids: Vec<String> = ["b", "none", "a"].map(String::from).to_vec();
+        let stats = stats_for_ids(&ids, &[row("a", 5, 1), row("b", 9, 2)]);
+        let got: Vec<(&str, i64, i64)> = stats
+            .iter()
+            .map(|s| (s.video_id.as_str(), s.views, s.likes))
+            .collect();
+        assert_eq!(got, vec![("b", 9, 2), ("none", 0, 0), ("a", 5, 1)]);
+    }
 }

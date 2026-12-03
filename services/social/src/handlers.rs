@@ -137,3 +137,16 @@ pub async fn delete_history_entry(
     repo::delete_view_history_entry(&state.db, &user_id, watched_at).await?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+/// `GET /stats?ids=a,b,c`: stats for up to 100 videos in one call, so a feed or search page doesn't
+/// make one request per card. Unauthenticated, like `GET /videos/{id}/stats`. Every requested id
+/// gets an entry; one with no activity yet reads as zeros.
+pub async fn get_stats_many(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<crate::models::StatsList>, AppError> {
+    let raw = params.get("ids").map(String::as_str).unwrap_or_default();
+    let ids = shared::validate::id_list("ids", raw, shared::validate::MAX_BATCH_IDS)?;
+    let stats = repo::get_stats_many(&state.db, &ids).await?;
+    Ok(Json(crate::models::StatsList { stats }))
+}

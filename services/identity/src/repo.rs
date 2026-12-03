@@ -3,7 +3,7 @@ use shared::error::AppError;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-use crate::models::UserProfile;
+use crate::models::{PublicUser, UserProfile};
 
 // --- Invite Codes ---
 
@@ -307,4 +307,37 @@ pub async fn delete_other_sessions(
         deleted += 1;
     }
     Ok(deleted)
+}
+
+// --- Batch reads ---
+
+/// Public profiles for many users in one round trip. Ids with no user are left out; results follow
+/// the order of `ids`. Reads only the two public attributes, so no email or hash leaves the table.
+pub async fn get_public_users(db: &Client, ids: &[String]) -> Result<Vec<PublicUser>, AppError> {
+    let keys = ids
+        .iter()
+        .map(|id| HashMap::from([("user_id".to_string(), AttributeValue::S(id.clone()))]))
+        .collect();
+    let items = shared::dynamo::batch_get(
+        db,
+        &shared::tables::table("users"),
+        keys,
+        Some("user_id, display_name"),
+    )
+    .await?;
+    let users = items.iter().filter_map(parse_public_user).collect();
+    Ok(shared::dynamo::in_request_order(ids, users, |u| {
+        u.user_id.as_str()
+    }))
+}
+
+fn parse_public_user(item: &HashMap<String, AttributeValue>) -> Option<PublicUser> {
+    Some(PublicUser {
+        user_id: item.get("user_id")?.as_s().ok()?.clone(),
+        display_name: item
+            .get("display_name")
+            .and_then(|v| v.as_s().ok())
+            .cloned()
+            .unwrap_or_default(),
+    })
 }

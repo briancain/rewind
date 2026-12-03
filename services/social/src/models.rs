@@ -45,6 +45,11 @@ pub struct HistoryResponse {
     pub entries: Vec<HistoryEntry>,
 }
 
+#[derive(Serialize)]
+pub struct StatsList {
+    pub stats: Vec<StatsResponse>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

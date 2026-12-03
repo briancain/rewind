@@ -45,3 +45,15 @@ pub struct UserProfile {
     pub email_verified: bool,
     pub created_at: String,
 }
+
+/// The public view of a user: what any caller may see about anyone.
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct PublicUser {
+    pub user_id: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PublicUserList {
+    pub users: Vec<PublicUser>,
+}

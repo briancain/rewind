@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { svc } from "@/lib/api";
+import { fetchDisplayNames } from "@/lib/batch";
 import { useAuth, useRequireAuth } from "@/lib/auth";
 import { timeAgo } from "@/lib/format";
 import { playbackState, shouldPollForReadiness } from "@/lib/video";
@@ -56,13 +57,10 @@ export default function WatchClient({ id }: { id: string }) {
     svc<Stats>("social", `/videos/${id}/stats`).then(setStats).catch(() => {});
     svc<{ comments: Comment[] }>("social", `/videos/${id}/comments`).then((r) => {
       setComments(r.comments);
-      // Resolve display names
-      const ids = [...new Set(r.comments.map((c) => c.user_id))];
-      ids.forEach((uid) => {
-        svc<{ display_name: string }>("identity", `/users/${uid}`)
-          .then((u) => setUserNames((prev) => ({ ...prev, [uid]: u.display_name })))
-          .catch(() => {});
-      });
+      // One request for every commenter's display name.
+      fetchDisplayNames(r.comments.map((c) => c.user_id))
+        .then((names) => setUserNames((prev) => ({ ...prev, ...names })))
+        .catch(() => {});
     }).catch(() => {});
     svc<{ url: string }>("streaming", `/videos/${id}/stream-url`)
       .then((r) => setStreamUrl(r.url))

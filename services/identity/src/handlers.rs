@@ -212,6 +212,19 @@ pub async fn get_user(
     })))
 }
 
+/// `GET /users?ids=a,b,c`: public profiles for up to 100 users in one call, so a page listing many
+/// videos or comments resolves every name at once instead of one request per user. Unauthenticated,
+/// like `GET /users/{id}`, and returns the same public fields. Unknown ids are left out.
+pub async fn list_users(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
+) -> Result<Json<PublicUserList>, AppError> {
+    let raw = params.get("ids").map(String::as_str).unwrap_or_default();
+    let ids = shared::validate::id_list("ids", raw, shared::validate::MAX_BATCH_IDS)?;
+    let users = repo::get_public_users(&state.db, &ids).await?;
+    Ok(Json(PublicUserList { users }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

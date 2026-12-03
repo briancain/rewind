@@ -577,6 +577,17 @@ apex and stays DNS-only.
 **Trade-offs.** Link previews stop working (§10.11). A signing key lives in a replicated secret (read
 failure is non-fatal — the CDN decides). The edge is now a dependency of every page load.
 
+#### 10.14 Batched reads for list pages
+
+A page that lists many videos or comments resolves names and stats in one request per kind, not one
+per card: identity `GET /users?ids=` returns public profiles (`user_id` + `display_name` only), and
+social `GET /stats?ids=` returns stats for each requested video (zeros when it has no activity yet).
+Both are unauthenticated, like their single-item versions, take up to 100 ids (one `BatchGetItem`;
+more is a 400 rather than a silent truncation), and answer in request order. `shared::dynamo::batch_get`
+retries `UnprocessedKeys` and fails instead of returning a partial answer. The frontend side is
+`lib/batch.ts`, used by the feed, search results and the watch page's comment authors. Each role's
+`BatchGetItem` grant is scoped to the one table it reads.
+
 #### 10.12 Status
 
 The MVP and all the post-MVP work above are built and live in both regions, now behind SSO on a single

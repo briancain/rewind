@@ -1,5 +1,5 @@
 use aws_sdk_dynamodb::{
-    types::{AttributeValue, DeleteRequest, WriteRequest},
+    types::{AttributeValue, DeleteRequest, KeysAndAttributes, WriteRequest},
     Client,
 };
 use std::collections::HashMap;
@@ -119,6 +119,10 @@ pub async fn scan_all(
 
 /// DynamoDB's `BatchWriteItem` accepts at most 25 requests per call.
 const BATCH_WRITE_MAX: usize = 25;
+/// DynamoDB's `BatchGetItem` accepts at most 100 keys per call.
+const BATCH_GET_MAX: usize = 100;
+/// Bounded retries for `UnprocessedKeys` (partial success under throttling).
+const BATCH_GET_MAX_ATTEMPTS: usize = 5;
 /// Bounded retries for `UnprocessedItems` (partial success under throttling). Generous because the
 /// caller is idempotent — leftover items after this are re-handled on the next at-least-once redrive.
 const BATCH_DELETE_MAX_ATTEMPTS: usize = 5;
@@ -133,6 +137,70 @@ pub fn into_batches<T>(mut items: Vec<T>, size: usize) -> Vec<Vec<T>> {
         batches.push(items.drain(..take).collect());
     }
     batches
+}
+
+/// Read many items by primary key via `BatchGetItem`, chunking into the 100-per-call limit and
+/// retrying any `UnprocessedKeys` with a small backoff. Keys with no item are simply absent from
+/// the result, and results come back in no particular order. `projection` limits the returned
+/// attributes (names must not be DynamoDB reserved words). If keys are still unprocessed after the
+/// retries this fails rather than returning a partial answer the caller would take as complete.
+pub async fn batch_get(
+    client: &Client,
+    table: &str,
+    keys: Vec<HashMap<String, AttributeValue>>,
+    projection: Option<&str>,
+) -> Result<Vec<HashMap<String, AttributeValue>>, AppError> {
+    let mut items = Vec::new();
+    for chunk in into_batches(keys, BATCH_GET_MAX) {
+        let mut pending = chunk;
+        let mut attempt = 0;
+        while !pending.is_empty() {
+            let request = KeysAndAttributes::builder()
+                .set_keys(Some(pending))
+                .set_projection_expression(projection.map(str::to_string))
+                .build()
+                .map_err(AppError::internal)?;
+            let resp = client
+                .batch_get_item()
+                .request_items(table, request)
+                .send()
+                .await
+                .map_err(aws_sdk_dynamodb::Error::from)?;
+
+            if let Some(found) = resp.responses().and_then(|m| m.get(table)) {
+                items.extend(found.iter().cloned());
+            }
+            pending = resp
+                .unprocessed_keys()
+                .and_then(|m| m.get(table))
+                .map(|k| k.keys().to_vec())
+                .unwrap_or_default();
+
+            if pending.is_empty() {
+                break;
+            }
+            attempt += 1;
+            if attempt >= BATCH_GET_MAX_ATTEMPTS {
+                return Err(AppError::Internal(format!(
+                    "batch_get left {} keys unprocessed on {table}",
+                    pending.len()
+                )));
+            }
+            tokio::time::sleep(Duration::from_millis(50 * attempt as u64)).await;
+        }
+    }
+    Ok(items)
+}
+
+/// Order batch-read results to match the ids the caller asked for, dropping ids with no result.
+/// `BatchGetItem` returns items in no particular order; callers get a stable, predictable answer.
+/// Pure so it unit-tests without AWS.
+pub fn in_request_order<T>(ids: &[String], items: Vec<T>, id_of: impl Fn(&T) -> &str) -> Vec<T> {
+    let mut by_id: HashMap<String, T> = items
+        .into_iter()
+        .map(|item| (id_of(&item).to_string(), item))
+        .collect();
+    ids.iter().filter_map(|id| by_id.remove(id)).collect()
 }
 
 /// Delete many items by primary key via `BatchWriteItem`, chunking into the 25-per-call limit and
@@ -195,7 +263,14 @@ pub async fn batch_delete(
 
 #[cfg(test)]
 mod tests {
-    use super::into_batches;
+    use super::{in_request_order, into_batches};
+
+    #[test]
+    fn in_request_order_follows_the_ids_and_drops_misses() {
+        let ids: Vec<String> = ["c", "a", "missing", "b"].map(String::from).to_vec();
+        let items = vec!["a", "b", "c"];
+        assert_eq!(in_request_order(&ids, items, |s| s), vec!["c", "a", "b"]);
+    }
 
     #[test]
     fn into_batches_splits_on_boundary() {

@@ -23,6 +23,7 @@ async fn main() {
         )
         .route("/videos/{id}/view", post(handlers::record_view))
         .route("/videos/{id}/stats", get(handlers::get_stats))
+        .route("/stats", get(handlers::get_stats_many))
         .route(
             "/videos/{vid}/comments/{cid}/like",
             post(handlers::like_comment),
