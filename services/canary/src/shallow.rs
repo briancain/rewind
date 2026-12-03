@@ -1,17 +1,18 @@
 //! Shallow tier: hourly, read-only, no writes, no teardown. Health endpoints +
-//! public feed + a search query against the existing real videos + an error-contract probe
+//! public feed + the batch name/stats reads the list pages use + a search query against the existing real videos + an error-contract probe
 //! (malformed input must be 4xx, not 5xx). The cheap liveness/correctness signal — safe to run
 //! frequently.
 
 use std::time::Instant;
 
 use crate::assertions::{
-    assert_routed_in_region, assert_search, expect_client_error, expect_status,
+    assert_batch_stats, assert_batch_users, assert_routed_in_region, assert_search, distinct,
+    expect_client_error, expect_status,
 };
 use crate::client::RewindClient;
 use crate::config::CanaryConfig;
 use crate::dns::resolve_ips;
-use crate::models::{Feed, SearchResponse};
+use crate::models::{BatchStats, BatchUsers, Feed, SearchResponse};
 use crate::report::RunReport;
 
 pub async fn run(client: &RewindClient, cfg: &CanaryConfig) -> RunReport {
@@ -29,17 +30,26 @@ pub async fn run(client: &RewindClient, cfg: &CanaryConfig) -> RunReport {
     }
 
     // 2. Public feed returns a well-formed list.
-    {
+    let feed = {
         let url = format!("{}/videos/feed", client.endpoints.catalog);
         let start = Instant::now();
-        let result: Result<(), String> = async {
+        let result: Result<Feed, String> = async {
             let resp = client.get(&url, None).await?;
             expect_status(resp.status, 200, "catalog /videos/feed")?;
-            let _feed: Feed = resp.json()?;
-            Ok(())
+            resp.json::<Feed>()
         }
         .await;
-        report.record("feed", start.elapsed(), result);
+        let recorded = result.as_ref().map(|_| ()).map_err(Clone::clone);
+        report.record("feed", start.elapsed(), recorded);
+        result.ok()
+    };
+
+    // 2b. The batch reads the list pages use: one call for every feed channel's name and one for
+    //     every feed video's stats. Read-only. Skipped when the feed itself failed (already recorded).
+    if let Some(feed) = &feed {
+        let start = Instant::now();
+        let result = check_batch_reads(client, feed).await;
+        report.record("batch-reads", start.elapsed(), result);
     }
 
     // 3. Search query path (against the stable, pre-existing public videos).
@@ -83,7 +93,21 @@ pub async fn run(client: &RewindClient, cfg: &CanaryConfig) -> RunReport {
                     None,
                 )
                 .await?;
-            expect_client_error(list.status, "catalog /videos (blank channel_id)")
+            expect_client_error(list.status, "catalog /videos (blank channel_id)")?;
+
+            // More ids than one batch read allows must be refused, not truncated or a 5xx.
+            let too_many: Vec<String> = (0..=MAX_BATCH_IDS).map(|i| format!("x{i}")).collect();
+            let batch = client
+                .get(
+                    &format!(
+                        "{}/users?ids={}",
+                        client.endpoints.identity,
+                        too_many.join(",")
+                    ),
+                    None,
+                )
+                .await?;
+            expect_client_error(batch.status, "identity /users (over the id limit)")
         }
         .await;
         report.record("input-validation", start.elapsed(), result);
@@ -114,6 +138,55 @@ pub async fn run(client: &RewindClient, cfg: &CanaryConfig) -> RunReport {
     }
 
     report
+}
+
+/// The services' per-request id limit for batch reads (one DynamoDB `BatchGetItem`).
+const MAX_BATCH_IDS: usize = 100;
+
+/// Call both batch-read endpoints with the feed's ids and check the answers.
+async fn check_batch_reads(client: &RewindClient, feed: &Feed) -> Result<(), String> {
+    let video_ids: Vec<String> = feed
+        .videos
+        .iter()
+        .take(MAX_BATCH_IDS)
+        .map(|v| v.video_id.clone())
+        .collect();
+    let channel_ids = distinct(
+        feed.videos
+            .iter()
+            .take(MAX_BATCH_IDS)
+            .map(|v| v.channel_id.clone())
+            .filter(|c| !c.is_empty()),
+    );
+
+    let users_url = format!(
+        "{}/users?ids={}",
+        client.endpoints.identity,
+        ids_param(&channel_ids)
+    );
+    let resp = client.get(&users_url, None).await?;
+    expect_status(resp.status, 200, "identity /users?ids=")?;
+    let users: BatchUsers = resp.json()?;
+    assert_batch_users(&channel_ids, &users.users, "identity /users?ids=")?;
+
+    let stats_url = format!(
+        "{}/stats?ids={}",
+        client.endpoints.social,
+        ids_param(&video_ids)
+    );
+    let resp = client.get(&stats_url, None).await?;
+    expect_status(resp.status, 200, "social /stats?ids=")?;
+    let stats: BatchStats = resp.json()?;
+    let returned: Vec<String> = stats.stats.into_iter().map(|s| s.video_id).collect();
+    assert_batch_stats(&video_ids, &returned, "social /stats?ids=")
+}
+
+/// `a,b,c` with each id percent-encoded.
+fn ids_param(ids: &[String]) -> String {
+    ids.iter()
+        .map(|id| urlencode(id))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Minimal percent-encoding for a query-string value (spaces and the handful of reserved chars the

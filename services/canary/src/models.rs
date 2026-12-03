@@ -23,6 +23,8 @@ pub struct Profile {
 pub struct VideoView {
     pub video_id: String,
     #[serde(default)]
+    pub channel_id: String,
+    #[serde(default)]
     pub status: String,
     #[serde(default)]
     pub visibility: String,
@@ -60,6 +62,23 @@ pub struct Stats {
     pub views: i64,
     #[serde(default)]
     pub comment_count: i64,
+}
+
+/// `GET /users?ids=`. Kept as raw JSON so the canary can see any field beyond the public two.
+#[derive(Debug, Deserialize)]
+pub struct BatchUsers {
+    pub users: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BatchStatsEntry {
+    pub video_id: String,
+}
+
+/// `GET /stats?ids=`.
+#[derive(Debug, Deserialize)]
+pub struct BatchStats {
+    pub stats: Vec<BatchStatsEntry>,
 }
 
 #[derive(Debug, Deserialize)]

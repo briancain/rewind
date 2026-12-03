@@ -199,10 +199,114 @@ impl CleanupReport {
     }
 }
 
+/// Assert `GET /users?ids=` answered for the feed's channels: every channel resolves to a non-blank
+/// name, and each entry carries only the public fields (no email or password hash leaks out).
+/// `users` is the raw `users` array, so an unexpected extra field is visible.
+pub fn assert_batch_users(
+    channel_ids: &[String],
+    users: &[serde_json::Value],
+    ctx: &str,
+) -> CanaryResult<()> {
+    let mut problems = Vec::new();
+    for user in users {
+        let mut fields: Vec<&str> = user
+            .as_object()
+            .map(|o| o.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        fields.sort_unstable();
+        if fields != ["display_name", "user_id"] {
+            problems.push(format!("non-public fields {fields:?}"));
+        }
+    }
+    for id in channel_ids {
+        let name = users
+            .iter()
+            .find(|u| u["user_id"] == id.as_str())
+            .and_then(|u| u["display_name"].as_str());
+        match name {
+            Some(n) if !n.trim().is_empty() => {}
+            Some(_) => problems.push(format!("blank name for {id}")),
+            None => problems.push(format!("no entry for {id}")),
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{ctx}: {}", problems.join(", ")))
+    }
+}
+
+/// Assert `GET /stats?ids=` returned exactly one entry per requested video, in request order.
+pub fn assert_batch_stats(
+    video_ids: &[String],
+    returned: &[String],
+    ctx: &str,
+) -> CanaryResult<()> {
+    if returned == video_ids {
+        Ok(())
+    } else {
+        Err(format!("{ctx}: asked for {video_ids:?}, got {returned:?}"))
+    }
+}
+
+/// Distinct ids in first-seen order (the feed lists a channel once per video).
+pub fn distinct(ids: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in ids {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::{SearchHit, SearchResponse};
+
+    #[test]
+    fn batch_users_passes_when_every_channel_resolves_with_public_fields() {
+        let ids = vec!["a".to_string(), "b".to_string()];
+        let users = vec![
+            serde_json::json!({"user_id": "b", "display_name": "Bob"}),
+            serde_json::json!({"user_id": "a", "display_name": "Al"}),
+        ];
+        assert!(assert_batch_users(&ids, &users, "u").is_ok());
+    }
+
+    #[test]
+    fn batch_users_fails_on_a_missing_or_blank_channel() {
+        let ids = vec!["a".to_string(), "b".to_string()];
+        let users = vec![serde_json::json!({"user_id": "a", "display_name": " "})];
+        let err = assert_batch_users(&ids, &users, "u").unwrap_err();
+        assert!(err.contains("blank name for a"), "{err}");
+        assert!(err.contains("no entry for b"), "{err}");
+    }
+
+    #[test]
+    fn batch_users_fails_when_a_private_field_leaks() {
+        let ids = vec!["a".to_string()];
+        let users = vec![serde_json::json!({"user_id": "a", "display_name": "Al", "email": "a@x"})];
+        assert!(assert_batch_users(&ids, &users, "u")
+            .unwrap_err()
+            .contains("non-public fields"));
+    }
+
+    #[test]
+    fn batch_stats_requires_one_entry_per_video_in_order() {
+        let ids = vec!["v1".to_string(), "v2".to_string()];
+        assert!(assert_batch_stats(&ids, &ids, "s").is_ok());
+        let swapped = vec!["v2".to_string(), "v1".to_string()];
+        assert!(assert_batch_stats(&ids, &swapped, "s").is_err());
+        assert!(assert_batch_stats(&ids, &ids[..1], "s").is_err());
+    }
+
+    #[test]
+    fn distinct_keeps_first_seen_order() {
+        let got = distinct(["b", "a", "b", "c"].map(String::from));
+        assert_eq!(got, vec!["b", "a", "c"]);
+    }
 
     #[test]
     fn expect_status_ok_and_err() {

@@ -5,7 +5,10 @@
 //! 2. **Content + social path:** seed a per-run **published + unlisted** video owned by `owner`
 //!    (unlisted ⇒ no feed/search pollution, no transcode wait) → `viewer` fetches it, streams,
 //!    comments, likes the video, likes the comment, records a view + history → assert stats.
-//! 3. **Teardown = the real cascade-delete:** `owner` calls `DELETE /videos/{id}` (the product's own
+//! 3. **Upload ownership:** `viewer` tries to start and to complete an upload into `owner`'s video
+//!    and must get 403; `owner` starting one must succeed. The owner's upload is never completed,
+//!    so nothing is transcoded; the raw bucket aborts incomplete uploads after 7 days.
+//! 4. **Teardown = the real cascade-delete:** `owner` calls `DELETE /videos/{id}` (the product's own
 //!    soft-delete), then the canary polls until every dependent resource is gone. If anything
 //!    lingers past the timeout the canary fails — exactly the signal that the cascade regressed.
 //!
@@ -90,6 +93,14 @@ pub async fn run(
 
     if seeded {
         run_social_journey(client, cfg, &video_id, &viewer_auth.token, &mut report).await;
+        run_upload_ownership(
+            client,
+            &video_id,
+            &owner_auth.token,
+            &viewer_auth.token,
+            &mut report,
+        )
+        .await;
         // Teardown ALWAYS runs when the video was seeded, so a mid-journey failure still cleans up.
         run_teardown(
             client,
@@ -278,6 +289,62 @@ async fn run_social_journey(
         expect_status(resp.status, 200, "social stats")?;
         let stats: Stats = resp.json()?;
         assert_engaged_stats(&stats, "social stats")
+    })
+    .await;
+}
+
+/// Only the video's owner may upload into it: the viewer is refused at both upload endpoints, and
+/// the owner is let through (so a gate that refused everyone would fail here too).
+async fn run_upload_ownership(
+    client: &RewindClient,
+    video_id: &str,
+    owner_token: &str,
+    viewer_token: &str,
+    report: &mut RunReport,
+) {
+    let initiate_url = format!("{}/uploads/initiate", client.endpoints.upload);
+    let initiate_body = json!({
+        "video_id": video_id,
+        "filename": "canary.mp4",
+        "content_type": "video/mp4",
+        "part_count": 1,
+    });
+
+    step(report, "upload-ownership-denied", async {
+        let resp = client
+            .post(
+                &initiate_url,
+                Some(viewer_token),
+                Some(initiate_body.clone()),
+            )
+            .await?;
+        expect_status(resp.status, 403, "upload initiate by non-owner")?;
+
+        let complete_url = format!("{}/uploads/complete", client.endpoints.upload);
+        let resp = client
+            .post(
+                &complete_url,
+                Some(viewer_token),
+                Some(json!({
+                    "video_id": video_id,
+                    "upload_id": "canary-not-a-real-upload",
+                    "s3_key": format!("raw/{video_id}/canary.mp4"),
+                })),
+            )
+            .await?;
+        expect_status(resp.status, 403, "upload complete by non-owner")
+    })
+    .await;
+
+    step(report, "upload-ownership-allowed", async {
+        let resp = client
+            .post(
+                &initiate_url,
+                Some(owner_token),
+                Some(initiate_body.clone()),
+            )
+            .await?;
+        expect_status(resp.status, 200, "upload initiate by owner")
     })
     .await;
 }
