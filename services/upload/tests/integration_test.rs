@@ -108,6 +108,34 @@ async fn setup() -> (Router, String) {
         .await
         .unwrap();
 
+    // Videos table, for the ownership lookup. Hash key only; suites that need its GSIs recreate it.
+    let _ = db
+        .create_table()
+        .table_name("test_videos")
+        .key_schema(
+            aws_sdk_dynamodb::types::KeySchemaElement::builder()
+                .attribute_name("video_id")
+                .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
+                .build()
+                .unwrap(),
+        )
+        .attribute_definitions(
+            aws_sdk_dynamodb::types::AttributeDefinition::builder()
+                .attribute_name("video_id")
+                .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
+                .build()
+                .unwrap(),
+        )
+        .provisioned_throughput(
+            aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
+                .read_capacity_units(5)
+                .write_capacity_units(5)
+                .build()
+                .unwrap(),
+        )
+        .send()
+        .await;
+
     let state = AppState {
         db,
         s3,
@@ -125,6 +153,63 @@ async fn setup() -> (Router, String) {
     (app, token)
 }
 
+/// The user the default `setup` session belongs to.
+const OWNER: &str = "test-user";
+
+async fn test_db() -> aws_sdk_dynamodb::Client {
+    let config = shared::config::ServiceConfig::from_env("upload");
+    shared::dynamo::create_client(&config).await
+}
+
+/// Write a `videos` row owned by `owner` with the given status and return its id.
+async fn seed_video(owner: &str, status: &str) -> String {
+    use aws_sdk_dynamodb::types::AttributeValue;
+    let video_id = format!("vid-{}", uuid::Uuid::new_v4());
+    let mut item = std::collections::HashMap::new();
+    item.insert("video_id".to_string(), AttributeValue::S(video_id.clone()));
+    item.insert("channel_id".to_string(), AttributeValue::S(owner.into()));
+    item.insert("status".to_string(), AttributeValue::S(status.into()));
+    shared::dynamo::put_item(&test_db().await, &shared::tables::table("videos"), item)
+        .await
+        .unwrap();
+    video_id
+}
+
+/// Create a session for `user_id` and return its bearer token.
+async fn session_for(user_id: &str) -> String {
+    use aws_sdk_dynamodb::types::AttributeValue;
+    let token = format!("tok-{}", uuid::Uuid::new_v4());
+    let mut item = std::collections::HashMap::new();
+    item.insert(
+        "session_token".to_string(),
+        AttributeValue::S(token.clone()),
+    );
+    item.insert("user_id".to_string(), AttributeValue::S(user_id.into()));
+    shared::dynamo::put_item(&test_db().await, &shared::tables::table("sessions"), item)
+        .await
+        .unwrap();
+    token
+}
+
+fn json_post(uri: &str, token: &str, body: Value) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {}", token))
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+fn initiate_body(video_id: &str) -> Value {
+    json!({
+        "video_id": video_id,
+        "filename": "video.mp4",
+        "content_type": "video/mp4",
+        "part_count": 1
+    })
+}
+
 async fn body_json(resp: axum::http::Response<Body>) -> Value {
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
@@ -135,6 +220,7 @@ async fn body_json(resp: axum::http::Response<Body>) -> Value {
 #[tokio::test]
 async fn initiate_returns_presigned_urls() {
     let (app, token) = setup().await;
+    let video_id = seed_video(OWNER, "draft").await;
 
     let resp = app
         .clone()
@@ -146,7 +232,7 @@ async fn initiate_returns_presigned_urls() {
                 .header("authorization", format!("Bearer {}", token))
                 .body(Body::from(
                     json!({
-                        "video_id": "vid-123",
+                        "video_id": video_id,
                         "filename": "test.mp4",
                         "content_type": "video/mp4",
                         "part_count": 3
@@ -200,7 +286,7 @@ async fn initiate_requires_auth() {
 #[tokio::test]
 async fn full_upload_flow() {
     let (app, token) = setup().await;
-    let video_id = format!("vid-{}", uuid::Uuid::new_v4());
+    let video_id = seed_video(OWNER, "draft").await;
 
     // 1. Initiate
     let resp = app
@@ -273,7 +359,7 @@ async fn full_upload_flow() {
 #[tokio::test]
 async fn multipart_upload_assembles_via_list_parts() {
     let (app, token) = setup().await;
-    let video_id = format!("vid-{}", uuid::Uuid::new_v4());
+    let video_id = seed_video(OWNER, "draft").await;
 
     // Two 5 MB parts (S3 requires every part except the last to be >= 5 MB).
     let part_size = 5 * 1024 * 1024;
@@ -422,7 +508,7 @@ async fn initiate_rejects_non_video_content_type() {
 #[tokio::test]
 async fn complete_rejects_upload_with_no_parts() {
     let (app, token) = setup().await;
-    let video_id = format!("vid-{}", uuid::Uuid::new_v4());
+    let video_id = seed_video(OWNER, "draft").await;
 
     // Initiate but upload no parts, then complete — ListParts is empty, so it must 400.
     let resp = app
@@ -479,7 +565,7 @@ async fn complete_rejects_upload_with_no_parts() {
 #[tokio::test]
 async fn complete_with_invalid_upload_id_returns_400_not_500() {
     let (app, token) = setup().await;
-    let video_id = format!("vid-{}", uuid::Uuid::new_v4());
+    let video_id = seed_video(OWNER, "draft").await;
 
     let resp = app
         .oneshot(
@@ -501,5 +587,119 @@ async fn complete_with_invalid_upload_id_returns_400_not_500() {
         .await
         .unwrap();
 
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+// --- Ownership: only the video's owner may upload into it ---
+
+#[tokio::test]
+async fn initiate_by_non_owner_is_forbidden() {
+    let (app, _) = setup().await;
+    let video_id = seed_video(OWNER, "draft").await;
+    let intruder = session_for("someone-else").await;
+
+    let resp = app
+        .oneshot(json_post(
+            "/uploads/initiate",
+            &intruder,
+            initiate_body(&video_id),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn initiate_for_unknown_video_is_not_found() {
+    let (app, token) = setup().await;
+    let video_id = format!("vid-{}", uuid::Uuid::new_v4());
+
+    let resp = app
+        .oneshot(json_post(
+            "/uploads/initiate",
+            &token,
+            initiate_body(&video_id),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn initiate_for_deleted_video_is_not_found() {
+    let (app, token) = setup().await;
+    let video_id = seed_video(OWNER, "deleted").await;
+
+    let resp = app
+        .oneshot(json_post(
+            "/uploads/initiate",
+            &token,
+            initiate_body(&video_id),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn complete_by_non_owner_is_forbidden() {
+    let (app, token) = setup().await;
+    let video_id = seed_video(OWNER, "draft").await;
+
+    // The owner starts an upload and sends a part...
+    let resp = app
+        .clone()
+        .oneshot(json_post(
+            "/uploads/initiate",
+            &token,
+            initiate_body(&video_id),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_json(resp).await;
+    let part = reqwest::Client::new()
+        .put(body["presigned_urls"][0].as_str().unwrap())
+        .body(b"fake video content".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert!(part.status().is_success());
+
+    // ...and someone else tries to complete it.
+    let intruder = session_for("someone-else").await;
+    let resp = app
+        .oneshot(json_post(
+            "/uploads/complete",
+            &intruder,
+            json!({
+                "video_id": video_id,
+                "upload_id": body["upload_id"],
+                "s3_key": body["s3_key"],
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn complete_with_another_videos_key_is_rejected() {
+    let (app, token) = setup().await;
+    let mine = seed_video(OWNER, "draft").await;
+    let theirs = seed_video("someone-else", "draft").await;
+
+    let resp = app
+        .oneshot(json_post(
+            "/uploads/complete",
+            &token,
+            json!({
+                "video_id": mine,
+                "upload_id": "any-upload-id",
+                "s3_key": format!("raw/{}/video.mp4", theirs),
+            }),
+        ))
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }

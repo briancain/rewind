@@ -1,20 +1,26 @@
 use axum::{extract::State, http::HeaderMap, http::StatusCode, Json};
 use shared::error::AppError;
 
+use crate::authz;
 use crate::models::*;
 use crate::repo;
 use crate::state::AppState;
+
+/// Confirm the authenticated caller owns `video_id`. Runs before any S3 or SQS call, so a non-owner
+/// never gets a presigned URL or a transcode job.
+async fn authorize_owner(state: &AppState, user_id: &str, video_id: &str) -> Result<(), AppError> {
+    shared::validate::key_field("video_id", video_id)?;
+    let target = repo::get_upload_target(&state.db, video_id).await?;
+    authz::authorize_upload(user_id, target.as_ref())
+}
 
 pub async fn initiate(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<InitiateRequest>,
 ) -> Result<(StatusCode, Json<InitiateResponse>), AppError> {
-    let _user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
 
-    if req.video_id.trim().is_empty() {
-        return Err(AppError::BadRequest("video_id is required".to_string()));
-    }
     if req.filename.trim().is_empty() {
         return Err(AppError::BadRequest("filename is required".to_string()));
     }
@@ -29,7 +35,9 @@ pub async fn initiate(
         ));
     }
 
-    let key = format!("raw/{}/{}", req.video_id, req.filename);
+    authorize_owner(&state, &user_id, &req.video_id).await?;
+
+    let key = format!("{}{}", authz::raw_key_prefix(&req.video_id), req.filename);
 
     let upload_id =
         repo::initiate_multipart(&state.s3, &state.bucket, &key, &req.content_type).await?;
@@ -53,11 +61,8 @@ pub async fn complete(
     headers: HeaderMap,
     Json(req): Json<CompleteRequest>,
 ) -> Result<Json<CompleteResponse>, AppError> {
-    let _user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
 
-    if req.video_id.trim().is_empty() {
-        return Err(AppError::BadRequest("video_id is required".to_string()));
-    }
     if req.upload_id.trim().is_empty() {
         return Err(AppError::BadRequest("upload_id is required".to_string()));
     }
@@ -65,7 +70,9 @@ pub async fn complete(
         return Err(AppError::BadRequest("s3_key is required".to_string()));
     }
 
-    // Assemble parts from S3, not the request body (keeps the body size-independent).
+    authorize_owner(&state, &user_id, &req.video_id).await?;
+    authz::check_key_belongs_to_video(&req.video_id, &req.s3_key)?;
+
     let parts = repo::list_parts(&state.s3, &state.bucket, &req.s3_key, &req.upload_id).await?;
     if parts.is_empty() {
         return Err(AppError::BadRequest(

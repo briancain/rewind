@@ -1,10 +1,43 @@
+use aws_sdk_dynamodb::types::AttributeValue;
+use aws_sdk_dynamodb::Client as DynamoClient;
 use aws_sdk_s3::presigning::PresigningConfig;
 use aws_sdk_s3::types::CompletedMultipartUpload;
 use aws_sdk_s3::types::CompletedPart;
 use aws_sdk_s3::Client as S3Client;
 use aws_sdk_sqs::Client as SqsClient;
 use shared::error::AppError;
+use std::collections::HashMap;
 use std::time::Duration;
+
+use crate::authz::UploadTarget;
+
+/// Read the owner and status of a video, or `None` if no such row exists. A row without a parseable
+/// status is treated as a draft, the create-time default.
+pub async fn get_upload_target(
+    db: &DynamoClient,
+    video_id: &str,
+) -> Result<Option<UploadTarget>, AppError> {
+    let mut key = HashMap::new();
+    key.insert(
+        "video_id".to_string(),
+        AttributeValue::S(video_id.to_string()),
+    );
+    let Some(item) = shared::dynamo::get_item(db, &shared::tables::table("videos"), key).await?
+    else {
+        return Ok(None);
+    };
+    let channel_id = item
+        .get("channel_id")
+        .and_then(|v| v.as_s().ok())
+        .cloned()
+        .ok_or_else(|| AppError::Internal("video row has no channel_id".to_string()))?;
+    let status = item
+        .get("status")
+        .and_then(|v| v.as_s().ok())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_default();
+    Ok(Some(UploadTarget { channel_id, status }))
+}
 
 pub async fn initiate_multipart(
     s3: &S3Client,
