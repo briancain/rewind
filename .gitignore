@@ -12,6 +12,7 @@ frontend/out/
 .env
 .env.*
 !.env.example
+agent.zip
 
 # IDE
 .idea/
