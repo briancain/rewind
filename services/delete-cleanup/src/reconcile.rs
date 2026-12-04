@@ -158,11 +158,7 @@ pub async fn has_remaining_dependents(
             return Ok(true);
         }
     }
-    if prefix_has_any(s3, raw_bucket, &format!("raw/{video_id}/")).await? {
-        return Ok(true);
-    }
-
-    Ok(false)
+    prefix_has_any(s3, raw_bucket, &format!("raw/{video_id}/")).await
 }
 
 /// `Query` (base table or GSI) on `video_id` with `Limit 1` — true iff at least one row exists.

@@ -1921,7 +1921,6 @@ dependencies = [
  "aws-sdk-ses",
  "axum",
  "chrono",
- "rand 0.8.6",
  "serde",
  "serde_json",
  "shared",
