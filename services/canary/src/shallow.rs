@@ -1,18 +1,19 @@
 //! Shallow tier: hourly, read-only, no writes, no teardown. Health endpoints +
-//! public feed + the batch name/stats reads the list pages use + a search query against the existing real videos + an error-contract probe
+//! public feed + the batch name/stats reads the list pages use + one public video played through
+//! the content CDN + a search query against the existing real videos + an error-contract probe
 //! (malformed input must be 4xx, not 5xx). The cheap liveness/correctness signal — safe to run
 //! frequently.
 
 use std::time::Instant;
 
 use crate::assertions::{
-    assert_batch_stats, assert_batch_users, assert_routed_in_region, assert_search, distinct,
-    expect_client_error, expect_status,
+    assert_batch_stats, assert_batch_users, assert_cdn_cookies, assert_routed_in_region,
+    assert_search, cookie_header, distinct, expect_client_error, expect_status,
 };
 use crate::client::RewindClient;
 use crate::config::CanaryConfig;
 use crate::dns::resolve_ips;
-use crate::models::{BatchStats, BatchUsers, Feed, SearchResponse};
+use crate::models::{BatchStats, BatchUsers, Feed, SearchResponse, StreamUrl};
 use crate::report::RunReport;
 
 pub async fn run(client: &RewindClient, cfg: &CanaryConfig) -> RunReport {
@@ -50,6 +51,17 @@ pub async fn run(client: &RewindClient, cfg: &CanaryConfig) -> RunReport {
         let start = Instant::now();
         let result = check_batch_reads(client, feed).await;
         report.record("batch-reads", start.elapsed(), result);
+    }
+
+    // 2c. Playback through the content CDN (cloud-only): the first public feed video's stream URL
+    //     must carry the CDN cookies, and its playlist must load with them and be refused without
+    //     them. Health and stream-url 200s can't see a CDN that refuses every video. Read-only.
+    if cfg.check_cdn_playback {
+        if let Some(video) = feed.as_ref().and_then(|f| f.videos.first()) {
+            let start = Instant::now();
+            let result = check_cdn_playback(client, cfg, &video.video_id).await;
+            report.record("cdn-playback", start.elapsed(), result);
+        }
     }
 
     // 3. Search query path (against the stable, pre-existing public videos).
@@ -179,6 +191,38 @@ async fn check_batch_reads(client: &RewindClient, feed: &Feed) -> Result<(), Str
     let stats: BatchStats = resp.json()?;
     let returned: Vec<String> = stats.stats.into_iter().map(|s| s.video_id).collect();
     assert_batch_stats(&video_ids, &returned, "social /stats?ids=")
+}
+
+/// Get a public video's stream URL anonymously, then fetch its playlist from the CDN with and
+/// without the cookies that came back.
+async fn check_cdn_playback(
+    client: &RewindClient,
+    cfg: &CanaryConfig,
+    video_id: &str,
+) -> Result<(), String> {
+    let url = format!(
+        "{}/videos/{}/stream-url",
+        client.endpoints.streaming,
+        urlencode(video_id)
+    );
+    let resp = client.get(&url, None).await?;
+    expect_status(resp.status, 200, "streaming stream-url")?;
+    let stream: StreamUrl = resp.json()?;
+    if !stream.url.starts_with(cfg.cdn_base.trim_end_matches('/')) {
+        return Err(format!(
+            "streaming stream-url: public video {video_id} is not served from {}",
+            cfg.cdn_base
+        ));
+    }
+    assert_cdn_cookies(&resp.set_cookies, "streaming stream-url")?;
+
+    let signed = client
+        .get_with_cookie(&stream.url, &cookie_header(&resp.set_cookies))
+        .await?;
+    expect_status(signed.status, 200, "CDN playlist with cookies")?;
+
+    let unsigned = client.get(&stream.url, None).await?;
+    expect_status(unsigned.status, 403, "CDN playlist without cookies")
 }
 
 /// `a,b,c` with each id percent-encoded.

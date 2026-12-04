@@ -117,6 +117,10 @@ pub struct CanaryConfig {
     /// Cloud-only — there are no public latency records under local `dev.sh`. Override via
     /// `CANARY_CHECK_REGION_ROUTING`.
     pub check_region_routing: bool,
+    /// Whether `shallow` plays one public feed video through the content CDN: the stream URL must
+    /// come with the CDN cookies, the playlist must load with them and be refused without them.
+    /// Cloud-only — local `dev.sh` has no CDN. Override via `CANARY_CHECK_CDN_PLAYBACK`.
+    pub check_cdn_playback: bool,
     /// S3 buckets used for the `deep` cascade media-cleanup verification.
     pub video_bucket: String,
     pub raw_bucket: String,
@@ -192,6 +196,7 @@ impl CanaryConfig {
             search_expect_hit: env_bool("CANARY_SEARCH_EXPECT_HIT", domain_is_some_default()),
             emit_metrics: env_bool("CANARY_EMIT_METRICS", false),
             check_region_routing: env_bool("CANARY_CHECK_REGION_ROUTING", domain_is_some_default()),
+            check_cdn_playback: env_bool("CANARY_CHECK_CDN_PLAYBACK", domain_is_some_default()),
             video_bucket: env_or("VIDEO_BUCKET", "rewind-videos"),
             raw_bucket: env_or("RAW_BUCKET", "rewind-raw"),
         }
@@ -315,6 +320,7 @@ mod tests {
             search_expect_hit: true,
             emit_metrics: true,
             check_region_routing: true,
+            check_cdn_playback: true,
             video_bucket: "rewind-videos".into(),
             raw_bucket: "rewind-raw".into(),
         };
@@ -340,6 +346,7 @@ mod tests {
             search_expect_hit: false,
             emit_metrics: false,
             check_region_routing: false,
+            check_cdn_playback: false,
             video_bucket: "rewind-videos".into(),
             raw_bucket: "rewind-raw".into(),
         };
@@ -364,6 +371,7 @@ mod tests {
             search_expect_hit: false,
             emit_metrics: false,
             check_region_routing: false,
+            check_cdn_playback: false,
             video_bucket: "rewind-videos".into(),
             raw_bucket: "rewind-raw".into(),
         }

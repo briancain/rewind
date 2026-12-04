@@ -51,6 +51,39 @@ pub fn expect_client_error(actual: u16, ctx: &str) -> CanaryResult<()> {
     }
 }
 
+/// The cookies the content CDN requires on every request for a video (CloudFront custom policy).
+pub const CDN_COOKIES: [&str; 3] = [
+    "CloudFront-Policy",
+    "CloudFront-Signature",
+    "CloudFront-Key-Pair-Id",
+];
+
+/// Assert every CDN cookie is among `set_cookies` (each a `name=value` pair) with a non-empty value.
+pub fn assert_cdn_cookies(set_cookies: &[String], ctx: &str) -> CanaryResult<()> {
+    let missing: Vec<&str> = CDN_COOKIES
+        .iter()
+        .copied()
+        .filter(|name| {
+            !set_cookies.iter().any(|c| {
+                c.split_once('=')
+                    .is_some_and(|(n, v)| n == *name && !v.is_empty())
+            })
+        })
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{ctx}: missing CDN cookies {missing:?}; the CDN will refuse this video"
+        ))
+    }
+}
+
+/// A `Cookie` request header carrying `set_cookies` (each a `name=value` pair).
+pub fn cookie_header(set_cookies: &[String]) -> String {
+    set_cookies.join("; ")
+}
+
 /// Assert a value is non-empty (e.g. a returned token or URL).
 pub fn expect_non_empty(value: &str, ctx: &str) -> CanaryResult<()> {
     if value.trim().is_empty() {
@@ -442,6 +475,45 @@ mod tests {
         };
         let err = assert_engaged_stats(&no_likes, "stats").unwrap_err();
         assert!(err.contains("likes=0"));
+    }
+
+    fn cookies(pairs: &[&str]) -> Vec<String> {
+        pairs.iter().map(|p| p.to_string()).collect()
+    }
+
+    #[test]
+    fn cdn_cookies_all_present_pass() {
+        let c = cookies(&[
+            "CloudFront-Policy=p",
+            "CloudFront-Signature=s",
+            "CloudFront-Key-Pair-Id=k",
+        ]);
+        assert!(assert_cdn_cookies(&c, "stream-url").is_ok());
+    }
+
+    #[test]
+    fn cdn_cookies_none_fails_naming_all_three() {
+        let err = assert_cdn_cookies(&[], "stream-url").unwrap_err();
+        for name in CDN_COOKIES {
+            assert!(err.contains(name), "{err}");
+        }
+    }
+
+    #[test]
+    fn cdn_cookie_with_empty_value_counts_as_missing() {
+        let c = cookies(&[
+            "CloudFront-Policy=p",
+            "CloudFront-Signature=",
+            "CloudFront-Key-Pair-Id=k",
+        ]);
+        let err = assert_cdn_cookies(&c, "stream-url").unwrap_err();
+        assert!(err.contains("CloudFront-Signature"));
+        assert!(!err.contains("CloudFront-Policy"));
+    }
+
+    #[test]
+    fn cookie_header_joins_pairs() {
+        assert_eq!(cookie_header(&cookies(&["a=1", "b=2"])), "a=1; b=2");
     }
 
     #[test]

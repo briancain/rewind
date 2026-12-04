@@ -10,9 +10,11 @@ use serde_json::Value;
 
 use crate::config::Endpoints;
 
-/// A raw HTTP response: the status code and the (already-read) body text.
+/// A raw HTTP response: the status code, the `name=value` part of each `Set-Cookie` header, and
+/// the (already-read) body text.
 pub struct Resp {
     pub status: u16,
+    pub set_cookies: Vec<String>,
     pub body: String,
 }
 
@@ -64,9 +66,23 @@ impl RewindClient {
         token: Option<&str>,
         body: Option<Value>,
     ) -> Result<Resp, String> {
+        self.send_with_cookie(method, url, token, None, body).await
+    }
+
+    async fn send_with_cookie(
+        &self,
+        method: Method,
+        url: &str,
+        token: Option<&str>,
+        cookie: Option<&str>,
+        body: Option<Value>,
+    ) -> Result<Resp, String> {
         let mut req = self.http.request(method.clone(), url);
         if let Some(t) = token {
             req = req.bearer_auth(t);
+        }
+        if let Some(c) = cookie {
+            req = req.header(reqwest::header::COOKIE, c);
         }
         if let Some(b) = &body {
             req = req.json(b);
@@ -76,15 +92,33 @@ impl RewindClient {
             .await
             .map_err(|e| format!("{method} {url}: transport error: {e}"))?;
         let status = resp.status().as_u16();
+        let set_cookies = resp
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .map(|v| v.split(';').next().unwrap_or("").trim().to_string())
+            .filter(|v| !v.is_empty())
+            .collect();
         let body = resp
             .text()
             .await
             .map_err(|e| format!("{method} {url}: failed to read body: {e}"))?;
-        Ok(Resp { status, body })
+        Ok(Resp {
+            status,
+            set_cookies,
+            body,
+        })
     }
 
     pub async fn get(&self, url: &str, token: Option<&str>) -> Result<Resp, String> {
         self.send(Method::GET, url, token, None).await
+    }
+
+    /// GET with a `Cookie` header and no bearer token, for fetching from the content CDN.
+    pub async fn get_with_cookie(&self, url: &str, cookie: &str) -> Result<Resp, String> {
+        self.send_with_cookie(Method::GET, url, None, Some(cookie), None)
+            .await
     }
 
     pub async fn post(
