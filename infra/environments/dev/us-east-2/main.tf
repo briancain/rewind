@@ -91,6 +91,8 @@ module "eks" {
   iam_name       = local.regional_name
   subnet_ids     = module.vpc.private_subnet_ids
   admin_role_arn = var.admin_role_arn
+
+  readonly_role_arn = var.readonly_role_arn
 }
 
 module "ecr" {
@@ -365,6 +367,61 @@ provider "kubernetes" {
 resource "kubernetes_namespace" "rewind" {
   metadata {
     name = "rewind"
+  }
+}
+
+# Lets the read-only role inspect what AmazonEKSViewPolicy leaves out: RBAC objects, and
+# the cluster-scoped nodes and Auto Mode node claims needed to watch an upgrade replace
+# nodes. Read only; Secrets stay out of reach.
+resource "kubernetes_cluster_role_v1" "cluster_reader" {
+  count = var.readonly_role_arn == "" ? 0 : 1
+
+  metadata {
+    name = "cluster-reader"
+  }
+
+  rule {
+    api_groups = ["rbac.authorization.k8s.io"]
+    resources  = ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
+    verbs      = ["get", "list"]
+  }
+
+  rule {
+    api_groups = [""]
+    resources  = ["nodes"]
+    verbs      = ["get", "list"]
+  }
+
+  rule {
+    api_groups = ["karpenter.sh"]
+    resources  = ["nodeclaims", "nodepools"]
+    verbs      = ["get", "list"]
+  }
+
+  rule {
+    api_groups = ["eks.amazonaws.com"]
+    resources  = ["nodeclasses"]
+    verbs      = ["get", "list"]
+  }
+}
+
+resource "kubernetes_cluster_role_binding_v1" "cluster_reader" {
+  count = var.readonly_role_arn == "" ? 0 : 1
+
+  metadata {
+    name = "cluster-reader"
+  }
+
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "ClusterRole"
+    name      = kubernetes_cluster_role_v1.cluster_reader[0].metadata[0].name
+  }
+
+  subject {
+    kind      = "Group"
+    name      = module.eks.readonly_kubernetes_group
+    api_group = "rbac.authorization.k8s.io"
   }
 }
 

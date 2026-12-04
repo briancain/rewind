@@ -21,3 +21,7 @@ output "oidc_provider_url" {
 output "node_role_arn" {
   value = aws_iam_role.node.arn
 }
+
+output "readonly_kubernetes_group" {
+  value = var.readonly_kubernetes_group
+}

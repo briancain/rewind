@@ -21,6 +21,12 @@ variable "admin_role_arn" {
   type        = string
 }
 
+variable "readonly_role_arn" {
+  description = "IAM role ARN for read-only EKS cluster access (no Secrets). Set in terraform.tfvars; empty to omit."
+  type        = string
+  default     = ""
+}
+
 variable "alert_email" {
   description = "Email address that receives CloudWatch alarm notifications (SNS). Set in terraform.tfvars."
   type        = string

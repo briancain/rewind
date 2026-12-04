@@ -4,6 +4,9 @@
 # IAM role ARN granted EKS cluster-admin access (your account's admin/SSO role).
 admin_role_arn = "arn:aws:iam::111122223333:role/Admin"
 
+# Optional. IAM role ARN granted read-only cluster access (no Secrets) for inspection.
+# readonly_role_arn = "arn:aws:iam::111122223333:role/ReadOnly"
+
 # Email subscribed to the SNS alarm topic — receives CloudWatch alarm notifications.
 alert_email = "you@example.com"
 

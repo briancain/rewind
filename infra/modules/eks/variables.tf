@@ -29,3 +29,15 @@ variable "admin_role_arn" {
   description = "IAM role ARN to grant cluster admin access"
   type        = string
 }
+
+variable "readonly_role_arn" {
+  description = "IAM role ARN to grant read-only cluster access (no Secrets). Empty to omit."
+  type        = string
+  default     = ""
+}
+
+variable "readonly_kubernetes_group" {
+  description = "Kubernetes group the read-only role joins, for reads the view policy leaves out"
+  type        = string
+  default     = "cluster-readers"
+}

@@ -159,3 +159,29 @@ resource "aws_eks_access_policy_association" "admin" {
 
   depends_on = [aws_eks_access_entry.admin]
 }
+
+# Read-only access for day-to-day inspection, so reads don't need the admin role.
+# AmazonEKSViewPolicy leaves out Secrets on purpose; AmazonEKSAdminViewPolicy would
+# expose them. The Kubernetes group lets the env root bind a narrow read-only
+# ClusterRole for what the view policy can't read (RBAC objects, nodes).
+resource "aws_eks_access_entry" "readonly" {
+  count = var.readonly_role_arn == "" ? 0 : 1
+
+  cluster_name      = aws_eks_cluster.this.name
+  principal_arn     = var.readonly_role_arn
+  kubernetes_groups = [var.readonly_kubernetes_group]
+}
+
+resource "aws_eks_access_policy_association" "readonly" {
+  count = var.readonly_role_arn == "" ? 0 : 1
+
+  cluster_name  = aws_eks_cluster.this.name
+  principal_arn = var.readonly_role_arn
+  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy"
+
+  access_scope {
+    type = "cluster"
+  }
+
+  depends_on = [aws_eks_access_entry.readonly]
+}
