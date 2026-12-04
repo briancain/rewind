@@ -14,12 +14,22 @@ use streaming::{
 /// The secret holds both halves of what's needed — the key and the id the CDN knows it by — so they
 /// cannot drift apart.
 async fn load_cdn_signing() -> Option<CdnSigning> {
-    let secret_id = std::env::var("CDN_SIGNING_SECRET_ID")
+    // Every path that returns `None` logs why: with signing off the CDN rejects every video, and
+    // a silent start hides that until a viewer reports it.
+    let Some(secret_id) = std::env::var("CDN_SIGNING_SECRET_ID")
         .ok()
-        .filter(|s| !s.is_empty())?;
-    let cookie_domain = std::env::var("CDN_COOKIE_DOMAIN")
+        .filter(|s| !s.is_empty())
+    else {
+        tracing::warn!("CDN policy signing disabled: CDN_SIGNING_SECRET_ID is not set");
+        return None;
+    };
+    let Some(cookie_domain) = std::env::var("CDN_COOKIE_DOMAIN")
         .ok()
-        .filter(|s| !s.is_empty())?;
+        .filter(|s| !s.is_empty())
+    else {
+        tracing::warn!("CDN policy signing disabled: CDN_COOKIE_DOMAIN is not set");
+        return None;
+    };
     let ttl_secs = std::env::var("CDN_COOKIE_TTL_SECS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -36,9 +46,21 @@ async fn load_cdn_signing() -> Option<CdnSigning> {
             return None;
         }
     };
-    let parsed: serde_json::Value = serde_json::from_str(value.secret_string()?).ok()?;
-    let private_key = parsed.get("private_key")?.as_str()?;
-    let key_pair_id = parsed.get("key_pair_id")?.as_str()?;
+    let parsed: Option<serde_json::Value> = value
+        .secret_string()
+        .and_then(|s| serde_json::from_str(s).ok());
+    let fields = parsed.as_ref().and_then(|p| {
+        Some((
+            p.get("private_key")?.as_str()?,
+            p.get("key_pair_id")?.as_str()?,
+        ))
+    });
+    let Some((private_key, key_pair_id)) = fields else {
+        tracing::error!(
+            "the CDN signing secret is not JSON with private_key and key_pair_id; not signing"
+        );
+        return None;
+    };
     if key_pair_id.is_empty() {
         tracing::error!("the CDN signing secret has no key id; not signing");
         return None;
