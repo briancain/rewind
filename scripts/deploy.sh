@@ -53,6 +53,16 @@ if [ -z "$CDN_DISTRIBUTION_ID" ]; then
   echo "  ⚠ infra/cdn distribution_id not available — delete-cleanup CDN invalidation will be disabled until the cdn stack is applied and you re-deploy"
 fi
 
+# CDN signing comes from Terraform, not the caller's shell. When the CDN rejects unsigned requests,
+# deploying streaming without the secret makes every video fail with 403, so stop before building.
+CDN_SIGNING_SECRET_ID=$(echo "$TF_OUT" | python3 -c "import sys,json; print(json.load(sys.stdin).get('cdn_signing_secret_name', {}).get('value', ''))")
+CDN_REQUIRE_SIGNED=$( (cd "$ROOT/infra/cdn" && terraform output -raw require_signed_access 2>/dev/null) || echo unknown )
+if [ -z "$CDN_SIGNING_SECRET_ID" ] && [ "$CDN_REQUIRE_SIGNED" != "false" ]; then
+  echo "✗ The CDN requires signed access (require_signed_access=$CDN_REQUIRE_SIGNED) but this env has no cdn_signing_secret_name output." >&2
+  echo "  Set cdn_signing_secret_name in $TF_DIR/terraform.tfvars and terraform apply, or every video would fail to play." >&2
+  exit 1
+fi
+
 echo "  Region: $REGION | Cluster: $CLUSTER | Tag: $TAG"
 
 echo "▶ Logging in to ECR..."
@@ -131,12 +141,13 @@ for svc in "${SERVICES[@]}"; do
       # CDN_SIGNING_SECRET_ID + CDN_COOKIE_DOMAIN enable signed delivery: the service signs a policy
       # scoped to the video it just authorised and returns it as a cookie. The cookie domain is the
       # app's own host, which is a parent of the CDN host — a response can only set cookies for its
-      # own host or a parent, never for a subdomain. Leave both unset to serve the CDN unsigned.
+      # own host or a parent, never for a subdomain. The secret name comes from Terraform (see the
+      # guard near the top); an env without one serves the CDN unsigned.
       SETS+=(
         --set "env[0].name=TABLE_PREFIX,env[0].value=${TABLE_PREFIX}"
         --set "env[1].name=VIDEO_BUCKET,env[1].value=${BUCKET_VIDEOS}"
         --set "env[2].name=AWS_DEFAULT_REGION,env[2].value=${REGION}"
-        --set "env[3].name=CDN_SIGNING_SECRET_ID,env[3].value=${CDN_SIGNING_SECRET_ID:-}"
+        --set "env[3].name=CDN_SIGNING_SECRET_ID,env[3].value=${CDN_SIGNING_SECRET_ID}"
         --set "env[4].name=CDN_COOKIE_DOMAIN,env[4].value=${CDN_COOKIE_DOMAIN:-$DOMAIN}"
       ) ;;
     social)

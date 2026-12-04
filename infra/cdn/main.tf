@@ -720,6 +720,12 @@ output "distribution_id" {
   value = aws_cloudfront_distribution.videos.id
 }
 
+# Read by scripts/deploy.sh: when the CDN rejects unsigned requests, a deploy without the signing
+# secret would make every video fail, so the deploy refuses to run.
+output "require_signed_access" {
+  value = var.require_signed_access
+}
+
 output "cdn_access_log_group" {
   description = "CloudWatch Logs group (us-east-1) carrying this distribution's access logs — the starting point for CDN request attribution."
   value       = aws_cloudwatch_log_group.cdn_access.name

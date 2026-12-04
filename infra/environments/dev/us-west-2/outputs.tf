@@ -66,6 +66,12 @@ output "cdn_domain" {
   value = local.cdn_domain
 }
 
+# Read by scripts/deploy.sh to configure the streaming service's CDN signing. Empty means unsigned
+# delivery.
+output "cdn_signing_secret_name" {
+  value = var.cdn_signing_secret_name
+}
+
 # Consumed by the infra/cdn stack (via remote state) to wire the CloudFront origin + bucket policy.
 output "videos_bucket_id" {
   value = module.regional_data.videos_bucket_id

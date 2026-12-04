@@ -570,7 +570,10 @@ signed URLs, because segments come from relative paths. Private video still neve
 Non-obvious: CloudFront **rejects wildcard `Access-Control-Allow-Headers` with credentials**; hls.js needs
 credentials configured on its own loader **before** `src` is assigned (config is read once, on the load
 `src` triggers). Cookies aren't in the cache key, so caching is unaffected. Key registration and
-enforcement are separate switches — reversing that order breaks playback.
+enforcement are separate switches — reversing that order breaks playback. The signing secret's name
+comes from the env root's Terraform output, and `deploy.sh` refuses to run when the CDN requires
+signed access but no secret is configured; streaming logs a warning at startup whenever signing is
+off, so a deploy can't turn it off unnoticed.
 
 **Canaries** call the Services directly (a scheduled job can't log in); the routing assertion moved to the
 apex and stays DNS-only.
