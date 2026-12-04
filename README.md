@@ -19,6 +19,9 @@ The system diagram lives in [`docs/architecture.svg`](docs/architecture.svg) (so
 
 **Prerequisites:** Finch (or Docker), Rust, Node.js 22+, AWS CLI, ffmpeg
 
+The Rust version is pinned in `services/rust-toolchain.toml` (CI and the image builds use the same
+one). Install it once with `cd services && rustup toolchain install`.
+
 ```bash
 # Start everything (infra, backend, frontend) in one command:
 ./scripts/dev.sh

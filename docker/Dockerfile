@@ -1,4 +1,4 @@
-FROM rust:slim-bookworm AS builder
+FROM rust:1.100.1-slim-bookworm AS builder
 
 ARG SERVICE_NAME
 

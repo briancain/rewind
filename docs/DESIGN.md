@@ -6,6 +6,7 @@ When working on this project, follow these rules:
 
 **Build & Quality:**
 - Always run `cargo fmt --all` and `cargo clippy --all-targets --all-features -- -D warnings` after Rust changes
+- Rust is pinned in `services/rust-toolchain.toml`, and CI and `docker/Dockerfile` use the same version, so local clippy matches CI. Bump all three together
 - Always run `npm run lint` after frontend changes
 - Run tests after changes: `cargo test --all -- --test-threads=1`
 - Pipe command outputs to `/tmp` with `tee`, then grep results separately

@@ -1,0 +1,4 @@
+# CI and docker/Dockerfile pin the same version so clippy's lints match everywhere.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
