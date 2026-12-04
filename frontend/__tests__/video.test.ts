@@ -1,4 +1,9 @@
-import { playbackState, shouldPollForReadiness, buildPlaybackErrorBeacon } from "@/lib/video";
+import {
+  playbackState,
+  shouldPollForReadiness,
+  buildPlaybackErrorBeacon,
+  buildHlsErrorBeacon,
+} from "@/lib/video";
 
 describe("playbackState", () => {
   it("reports failed regardless of stream url", () => {
@@ -68,5 +73,28 @@ describe("buildPlaybackErrorBeacon", () => {
   it("truncates a long error message to 200 chars", () => {
     const b = buildPlaybackErrorBeacon("v", "a.m3u8", { code: 3, message: "x".repeat(500) });
     expect(b.message).toHaveLength(200);
+  });
+});
+
+describe("buildHlsErrorBeacon", () => {
+  it("names a refused playlist with its HTTP status", () => {
+    const b = buildHlsErrorBeacon("vid-1", "https://cdn/hls/vid-1/x.m3u8", {
+      fatal: true,
+      type: "networkError",
+      details: "manifestLoadError",
+      response: { code: 403 },
+    });
+    expect(b).toEqual({
+      video_id: "vid-1",
+      is_hls: true,
+      error_code: 403,
+      message: "hls networkError manifestLoadError 403",
+    });
+  });
+
+  it("works without a response", () => {
+    const b = buildHlsErrorBeacon("vid-1", "x.m3u8", { fatal: true, type: "mediaError" });
+    expect(b.error_code).toBeNull();
+    expect(b.message).toBe("hls mediaError");
   });
 });

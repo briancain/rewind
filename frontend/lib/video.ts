@@ -34,7 +34,7 @@ export function shouldPollForReadiness(
 // Client-side playback failure beacon. Even when streaming/CloudFront return 200s, playback can
 // still fail in the browser (hls.js fatal error, unsupported codec, CORS on segments, manifest
 // parse) — invisible server-side. VideoPlayer POSTs this payload to /api/playback-error on the
-// media element's `error` event; the route handler logs it so a CloudWatch filter/alarm can catch
+// media element's `error` event and on fatal hls.js errors; the route handler logs it so a CloudWatch filter/alarm can catch
 // a spike. Kept pure + bounded (message truncated) so it unit-tests and can't be abused to emit
 // unbounded log volume.
 export interface PlaybackErrorBeacon {
@@ -56,4 +56,36 @@ export function buildPlaybackErrorBeacon(
     error_code: typeof mediaError?.code === "number" ? mediaError.code : null,
     message: (raw && raw.length > 0 ? raw : "playback error").slice(0, 200),
   };
+}
+
+// hls.js reports a refused playlist or segment (for example a CDN 403) as a fatal error on its own
+// instance, not as a media element error, so VideoPlayer listens for it separately. The event name
+// is hls.js's `Hls.Events.ERROR`, spelled out so the app needn't import hls.js directly.
+export const HLS_ERROR_EVENT = "hlsError";
+
+export interface HlsErrorData {
+  fatal?: boolean;
+  type?: string;
+  details?: string;
+  response?: { code?: number };
+}
+
+export interface HlsErrorSource {
+  on(event: string, handler: (event: string, data: HlsErrorData) => void): void;
+  off(event: string, handler: (event: string, data: HlsErrorData) => void): void;
+}
+
+// The beacon for a fatal hls.js error: its type, details and HTTP status in the message, and the
+// HTTP status as the code when there is one.
+export function buildHlsErrorBeacon(
+  videoId: string | undefined,
+  streamUrl: string,
+  data: HlsErrorData
+): PlaybackErrorBeacon {
+  const status = typeof data.response?.code === "number" ? data.response.code : undefined;
+  const parts = ["hls", data.type, data.details, status === undefined ? undefined : String(status)];
+  return buildPlaybackErrorBeacon(videoId, streamUrl, {
+    code: status,
+    message: parts.filter((p) => p !== undefined && p !== "").join(" "),
+  });
 }

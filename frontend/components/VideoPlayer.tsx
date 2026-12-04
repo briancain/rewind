@@ -21,7 +21,14 @@ import {
 } from "media-chrome/react";
 import { MediaRenditionMenu, MediaRenditionMenuButton } from "media-chrome/react/menu";
 import { attachWatchedHandler, attachEndedHandler, tryAutoplay } from "@/lib/player";
-import { buildPlaybackErrorBeacon } from "@/lib/video";
+import {
+  buildHlsErrorBeacon,
+  buildPlaybackErrorBeacon,
+  HLS_ERROR_EVENT,
+  type HlsErrorData,
+  type HlsErrorSource,
+  type PlaybackErrorBeacon,
+} from "@/lib/video";
 
 interface VideoPlayerProps {
   /** HLS master manifest (.m3u8) for public/unlisted, or a presigned MP4 for private videos. */
@@ -42,6 +49,20 @@ interface VideoPlayerProps {
 }
 
 // Map Media Chrome's CSS variables to the app's dark/red theme. Unknown vars are harmless no-ops.
+// Fire-and-forget, keepalive so it survives a navigation away from a broken video.
+function sendPlaybackErrorBeacon(beacon: PlaybackErrorBeacon) {
+  try {
+    fetch("/api/playback-error", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(beacon),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // never let telemetry break playback UI
+  }
+}
+
 const THEME = {
   "--media-primary-color": "rgb(245 245 245)", // icons + text
   "--media-range-bar-color": "rgb(220 38 38)", // played progress / volume fill (red-600)
@@ -107,26 +128,38 @@ export default function VideoPlayer({ streamUrl, posterUrl, onWatched, autoPlay,
 
   // Client-side playback failures (hls.js fatal / MediaError) are invisible server-side — the
   // manifest + segments can all 200 yet the browser can't play (codec, CORS, manifest parse). Beacon
-  // them so a CloudWatch filter/alarm can catch a spike. Fire-and-forget, keepalive so it survives a
-  // navigation away from a broken video.
+  // them so a CloudWatch filter/alarm can catch a spike.
+  //
+  // hls.js reports its own fatal errors (a refused playlist or segment, such as a CDN 403) on its
+  // instance, not as a media element `error`, so those are hooked separately. `<hls-video>` creates
+  // the instance before attaching media, so it exists by the forwarded `loadstart`.
   useEffect(() => {
-    const el = mediaRef.current;
+    const el = mediaRef.current as
+      | (HTMLVideoElement & { api?: HlsErrorSource | null })
+      | null;
     if (!el) return;
     const onError = () => {
-      const beacon = buildPlaybackErrorBeacon(videoId, streamUrl, el.error);
-      try {
-        fetch("/api/playback-error", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(beacon),
-          keepalive: true,
-        }).catch(() => {});
-      } catch {
-        // never let telemetry break playback UI
-      }
+      sendPlaybackErrorBeacon(buildPlaybackErrorBeacon(videoId, streamUrl, el.error));
+    };
+    const onHlsError = (_event: string, data: HlsErrorData) => {
+      if (!data.fatal) return;
+      sendPlaybackErrorBeacon(buildHlsErrorBeacon(videoId, streamUrl, data));
+    };
+    let hooked: HlsErrorSource | null = null;
+    const hookHls = () => {
+      const api = el.api;
+      if (!api || api === hooked) return;
+      hooked?.off(HLS_ERROR_EVENT, onHlsError);
+      api.on(HLS_ERROR_EVENT, onHlsError);
+      hooked = api;
     };
     el.addEventListener("error", onError);
-    return () => el.removeEventListener("error", onError);
+    el.addEventListener("loadstart", hookHls);
+    return () => {
+      el.removeEventListener("error", onError);
+      el.removeEventListener("loadstart", hookHls);
+      hooked?.off(HLS_ERROR_EVENT, onHlsError);
+    };
   }, [streamUrl, videoId]);
 
   return (
