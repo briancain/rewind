@@ -11,7 +11,7 @@ variable "iam_name" {
 variable "kubernetes_version" {
   description = "Kubernetes version"
   type        = string
-  default     = "1.32"
+  default     = "1.37"
 }
 
 variable "cloudwatch_addon_version" {
