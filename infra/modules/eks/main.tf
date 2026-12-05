@@ -77,6 +77,11 @@ resource "aws_iam_role_policy_attachment" "node_cloudwatch" {
 resource "aws_eks_addon" "cloudwatch_observability" {
   cluster_name = aws_eks_cluster.this.name
   addon_name   = "amazon-cloudwatch-observability"
+
+  # Pinned so a Kubernetes upgrade never meets an add-on version EKS no longer supports for it
+  # (1.37 needs v6.6.0 or later). PRESERVE keeps any setting changed on the cluster.
+  addon_version               = var.cloudwatch_addon_version
+  resolve_conflicts_on_update = "PRESERVE"
 }
 
 # --- EKS Cluster (Auto Mode) ---

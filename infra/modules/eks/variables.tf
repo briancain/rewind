@@ -14,6 +14,12 @@ variable "kubernetes_version" {
   default     = "1.32"
 }
 
+variable "cloudwatch_addon_version" {
+  description = "amazon-cloudwatch-observability add-on version. Check it supports kubernetes_version before an upgrade."
+  type        = string
+  default     = "v6.7.1-eksbuild.1"
+}
+
 variable "subnet_ids" {
   description = "Subnet IDs for the EKS cluster (private subnets)"
   type        = list(string)
