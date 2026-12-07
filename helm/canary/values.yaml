@@ -7,7 +7,7 @@ image:
 
 serviceAccount:
   # Must be "canary" — the IRSA trust policy binds the role to
-  # system:serviceaccount:rewind:canary (see infra/modules/irsa).
+  # system:serviceaccount:<canary's namespace>:canary (see infra/modules/irsa).
   name: canary
   roleArn: ""
 
@@ -31,6 +31,17 @@ config:
   searchExpectHit: "false" # assert 200 + valid shape; flip to "true" once a known seed term exists
   verifyCascade: "true"    # the deep tier asserts the cascade reclaimed everything
   emitMetrics: "true"      # emit the Rewind/Canary CloudWatch metric
+
+# In-cluster address of each service the canary calls (CANARY_<SERVICE>_URL). The services run in
+# other teams' namespaces, so deploy.sh sets these from the env root's service_namespaces map. The
+# canary refuses to start in-cluster if any is empty.
+endpoints:
+  identity: ""
+  catalog: ""
+  upload: ""
+  streaming: ""
+  social: ""
+  search: ""
 
 # One CronJob per tier. shallow = cheap read-only hourly liveness; deep = daily full journey + cascade
 # verify. suspend is PER TIER:

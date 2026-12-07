@@ -35,7 +35,7 @@ use canary::{deep, setup, shallow};
 #[tokio::test]
 #[ignore = "requires a running stack; env-driven"]
 async fn live_shallow() {
-    let cfg = CanaryConfig::from_env();
+    let cfg = CanaryConfig::from_env().expect("canary config");
     let client = RewindClient::new(cfg.endpoints.clone()).expect("client");
     let report = shallow::run(&client, &cfg).await;
     println!("\n{}", report.summary());
@@ -45,7 +45,7 @@ async fn live_shallow() {
 #[tokio::test]
 #[ignore = "requires a running stack + owner/viewer creds; env-driven"]
 async fn live_setup() {
-    let cfg = CanaryConfig::from_env();
+    let cfg = CanaryConfig::from_env().expect("canary config");
     let client = RewindClient::new(cfg.endpoints.clone()).expect("client");
     let svc = shared::config::ServiceConfig::from_env("canary");
     let db = shared::dynamo::create_client(&svc).await;
@@ -56,7 +56,7 @@ async fn live_setup() {
 #[tokio::test]
 #[ignore = "requires a running stack + owner/viewer creds; env-driven"]
 async fn live_deep() {
-    let cfg = CanaryConfig::from_env();
+    let cfg = CanaryConfig::from_env().expect("canary config");
     let client = RewindClient::new(cfg.endpoints.clone()).expect("client");
     let svc = shared::config::ServiceConfig::from_env("canary");
     let db = shared::dynamo::create_client(&svc).await;

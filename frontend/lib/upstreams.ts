@@ -8,8 +8,9 @@
 //
 // Defaults are the ports `scripts/dev.sh` starts, so `npm run dev` and the local integration stack
 // work with no configuration and exercise the same proxy path the cluster uses. In the cluster,
-// `scripts/deploy.sh` sets each of these to the in-namespace Service DNS name, so service traffic
-// stays inside the VPC and never traverses the load balancer at all.
+// `scripts/deploy.sh` sets each of these to the Service's full in-cluster DNS name (the services run
+// in other teams' namespaces), so service traffic stays inside the VPC and never traverses the load
+// balancer at all.
 
 export const UPSTREAMS = {
   identity: process.env.IDENTITY_URL || "http://localhost:8080",

@@ -56,6 +56,26 @@ locals {
   # a region before its peer's buckets exist, then restored via a reviewed commit.
   peer_region = var.enable_replication ? local.peer_region_map[var.region] : ""
 
+  # The Kubernetes namespace each workload runs in, one per owning team, the way a company with
+  # several teams would split one cluster. Every workload with an IRSA role must be listed (the irsa
+  # module checks). deploy.sh and the operational scripts read this from the `service_namespaces`
+  # output, so this map is the one place a workload's namespace is set. Keep it the same in every
+  # region.
+  service_namespaces = {
+    identity                 = "accounts"
+    video-catalog            = "discovery"
+    search                   = "discovery"
+    social                   = "engagement"
+    upload                   = "media"
+    transcode                = "media"
+    streaming                = "media"
+    delete-cleanup           = "media"
+    transcode-reconcile      = "media"
+    delete-cleanup-reconcile = "media"
+    frontend                 = "web"
+    canary                   = "monitoring"
+  }
+
   # The 11 DynamoDB tables are Global Tables owned by the region-neutral infra/data stack. Their ARNs
   # are region-qualified, so this region's pods must be granted access to THIS region's replica ARNs
   # (arn:aws:dynamodb:us-east-2:...), NOT the home stack's us-west-2 ARNs. The table NAMES are
@@ -323,6 +343,11 @@ module "irsa" {
   mediaconvert_role_arn           = module.regional_data.mediaconvert_role_arn
   transcode_completions_queue_arn = module.regional_data.transcode_completions_queue_arn
   delete_cleanup_queue_arn        = module.regional_data.delete_cleanup_queue_arn
+
+  service_namespaces = local.service_namespaces
+  # Pods in the old shared namespace keep their AWS access while the move to per-team namespaces is
+  # under way. Remove once nothing runs there.
+  legacy_namespace = "rewind"
 }
 
 module "observability" {
@@ -367,6 +392,14 @@ provider "kubernetes" {
 resource "kubernetes_namespace" "rewind" {
   metadata {
     name = "rewind"
+  }
+}
+
+resource "kubernetes_namespace" "team" {
+  for_each = toset(values(local.service_namespaces))
+
+  metadata {
+    name = each.key
   }
 }
 

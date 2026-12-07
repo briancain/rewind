@@ -13,10 +13,18 @@ variable "oidc_provider_url" {
   type        = string
 }
 
-variable "namespace" {
-  description = "Kubernetes namespace for service accounts"
+variable "service_namespaces" {
+  description = "Kubernetes namespace of each workload's service account, keyed by workload. Every role this module creates must have an entry."
+  type        = map(string)
+}
+
+# Moving a workload to another namespace changes the service account its role trusts. Setting this
+# keeps the old namespace trusted too, so pods still running there keep their AWS access until they
+# are uninstalled. Empty (the default) trusts only the namespace in service_namespaces.
+variable "legacy_namespace" {
+  description = "Namespace that is also trusted for every role during a namespace move. Empty for none."
   type        = string
-  default     = "rewind"
+  default     = ""
 }
 
 variable "dynamodb_table_arns" {
@@ -461,13 +469,24 @@ resource "aws_iam_role" "service" {
       Condition = {
         StringEquals = {
           "${local.oidc_issuer}:aud" = "sts.amazonaws.com"
-          "${local.oidc_issuer}:sub" = "system:serviceaccount:${var.namespace}:${each.key}"
+          # A list under StringEquals matches any one of its values.
+          "${local.oidc_issuer}:sub" = [
+            for ns in compact([lookup(var.service_namespaces, each.key, ""), var.legacy_namespace]) :
+            "system:serviceaccount:${ns}:${each.key}"
+          ]
         }
       }
     }]
   })
 
   tags = var.tags
+
+  lifecycle {
+    precondition {
+      condition     = contains(keys(var.service_namespaces), each.key)
+      error_message = "service_namespaces has no namespace for ${each.key}."
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "service" {

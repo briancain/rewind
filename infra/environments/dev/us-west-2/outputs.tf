@@ -58,6 +58,11 @@ output "service_role_arns" {
   value = module.irsa.role_arns
 }
 
+output "service_namespaces" {
+  description = "Kubernetes namespace of each workload. deploy.sh and the operational scripts read it."
+  value       = local.service_namespaces
+}
+
 output "domain" {
   value = local.domain
 }

@@ -15,7 +15,6 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REGION="${REGION:-us-west-2}"
 TF_DIR="$ROOT/infra/environments/dev/${REGION}"
 PROFILE="rewind"
-NAMESPACE="rewind"
 
 echo "▶ Reading Terraform outputs..."
 TF_OUT=$(cd "$TF_DIR" && terraform output -json)
@@ -25,6 +24,8 @@ REGION=$(tf "['region']['value']")
 CLUSTER=$(tf "['cluster_name']['value']")
 TABLE_PREFIX=$(tf "['dynamodb_table_prefix']['value']")
 OPENSEARCH=$(tf "['opensearch_endpoint']['value']")
+# The Job runs beside the search Deployment, under its ServiceAccount, so it needs search's namespace.
+NAMESPACE=$(tf "['service_namespaces']['value']['search']")
 
 echo "▶ Updating kubeconfig..."
 aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" --profile "$PROFILE" >/dev/null 2>&1

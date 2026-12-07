@@ -91,11 +91,12 @@ tf() { echo "$TF_OUT" | python3 -c "import sys,json; print(json.load(sys.stdin)$
 SERVICE=transcode
 TAG=$(git rev-parse --short HEAD)
 REPO=$(tf "['ecr_repository_urls']['value']['$SERVICE']")
+NAMESPACE=$(tf "['service_namespaces']['value']['$SERVICE']")   # each team has its own namespace
 
 finch build --build-arg SERVICE_NAME=$SERVICE -t "${REPO}:${TAG}" -f docker/Dockerfile .
 finch push "${REPO}:${TAG}"
 helm upgrade $SERVICE helm/rewind-service -f helm/values/${SERVICE}.yaml \
-  --namespace rewind --set image.repository="$REPO" --set image.tag="$TAG" \
+  --namespace "$NAMESPACE" --set image.repository="$REPO" --set image.tag="$TAG" \
   --set serviceAccount.roleArn="$(tf "['service_role_arns']['value']['$SERVICE']")" \
   [--set "env[N].name=...,env[N].value=..." as needed] \
   --wait --timeout 120s

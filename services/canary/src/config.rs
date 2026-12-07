@@ -41,15 +41,34 @@ impl Endpoints {
     /// also means the canary is testing the services rather than the gate in front of them — the
     /// public path is still covered, by the DNS assertions, which need no session.
     ///
-    /// Note `video-catalog`: the Service name does not match the `catalog` key used everywhere else.
-    pub fn in_cluster() -> Self {
-        Self {
-            identity: "http://identity:3000".into(),
-            catalog: "http://video-catalog:3000".into(),
-            upload: "http://upload:3000".into(),
-            streaming: "http://streaming:3000".into(),
-            social: "http://social:3000".into(),
-            search: "http://search:3000".into(),
+    /// The services live in other teams' namespaces, so each address is read from
+    /// `CANARY_<SERVICE>_URL` (deploy.sh sets them from the same map it gives the frontend) rather
+    /// than built here. `lookup` reads one variable; every one must be set, and the error names the
+    /// missing ones, so a half-configured CronJob fails at start instead of calling the wrong host.
+    pub fn in_cluster(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let mut missing = Vec::new();
+        let mut get = |key: &str| {
+            let value = lookup(key).filter(|v| !v.trim().is_empty());
+            if value.is_none() {
+                missing.push(key.to_string());
+            }
+            value.unwrap_or_default().trim().to_string()
+        };
+        let endpoints = Self {
+            identity: get("CANARY_IDENTITY_URL"),
+            catalog: get("CANARY_CATALOG_URL"),
+            upload: get("CANARY_UPLOAD_URL"),
+            streaming: get("CANARY_STREAMING_URL"),
+            social: get("CANARY_SOCIAL_URL"),
+            search: get("CANARY_SEARCH_URL"),
+        };
+        if missing.is_empty() {
+            Ok(endpoints)
+        } else {
+            Err(format!(
+                "CANARY_IN_CLUSTER is set, but these are not: {}",
+                missing.join(", ")
+            ))
         }
     }
 
@@ -153,12 +172,14 @@ impl CanaryConfig {
     /// the Kubernetes Services, while `CANARY_DOMAIN` stays set so the checks that genuinely need a
     /// public hostname — the DNS and region-routing assertions, and the CDN manifest base — still
     /// have one. Without a domain and without in-cluster mode, the local `dev.sh` ports are used.
-    pub fn from_env() -> Self {
+    ///
+    /// Fails only when `CANARY_IN_CLUSTER` is set without every in-cluster address.
+    pub fn from_env() -> Result<Self, String> {
         let domain = std::env::var("CANARY_DOMAIN")
             .ok()
             .filter(|s| !s.trim().is_empty());
         let endpoints = if env_bool("CANARY_IN_CLUSTER", false) {
-            Endpoints::in_cluster()
+            Endpoints::in_cluster(|key| std::env::var(key).ok())?
         } else {
             match &domain {
                 Some(d) => Endpoints::cloud(d),
@@ -176,7 +197,7 @@ impl CanaryConfig {
             (_, None) => "http://localhost/cdn".to_string(),
         };
 
-        CanaryConfig {
+        Ok(CanaryConfig {
             endpoints,
             domain,
             region,
@@ -199,7 +220,7 @@ impl CanaryConfig {
             check_cdn_playback: env_bool("CANARY_CHECK_CDN_PLAYBACK", domain_is_some_default()),
             video_bucket: env_or("VIDEO_BUCKET", "rewind-videos"),
             raw_bucket: env_or("RAW_BUCKET", "rewind-raw"),
-        }
+        })
     }
 
     /// Build the seeded video's manifest URL for a given video id.
@@ -278,25 +299,46 @@ mod tests {
         assert_eq!(ep.search, "http://localhost:8085");
     }
 
+    fn in_cluster_vars(key: &str) -> Option<String> {
+        let url = match key {
+            "CANARY_IDENTITY_URL" => "http://identity.accounts.svc.cluster.local:3000",
+            "CANARY_CATALOG_URL" => "http://video-catalog.discovery.svc.cluster.local:3000",
+            "CANARY_UPLOAD_URL" => "http://upload.media.svc.cluster.local:3000",
+            "CANARY_STREAMING_URL" => "http://streaming.media.svc.cluster.local:3000",
+            "CANARY_SOCIAL_URL" => "http://social.engagement.svc.cluster.local:3000",
+            "CANARY_SEARCH_URL" => " http://search.discovery.svc.cluster.local:3000 ",
+            _ => return None,
+        };
+        Some(url.to_string())
+    }
+
     #[test]
-    fn in_cluster_endpoints_address_the_kubernetes_services() {
-        let ep = Endpoints::in_cluster();
-        assert_eq!(ep.identity, "http://identity:3000");
+    fn in_cluster_endpoints_come_from_one_variable_per_service() {
+        let ep = Endpoints::in_cluster(in_cluster_vars).expect("all set");
+        assert_eq!(
+            ep.identity,
+            "http://identity.accounts.svc.cluster.local:3000"
+        );
         // The Service is named `video-catalog`, not `catalog`.
-        assert_eq!(ep.catalog, "http://video-catalog:3000");
-        assert_eq!(ep.search, "http://search:3000");
-        // Nothing may address the public host: it authenticates every request and a scheduled job
-        // cannot complete an interactive login.
-        for (_, url) in ep.all() {
-            assert!(
-                url.starts_with("http://"),
-                "{url} must be plain in-cluster HTTP"
-            );
-            assert!(
-                !url.contains('.'),
-                "{url} must be a Service name, not a hostname"
-            );
-        }
+        assert_eq!(
+            ep.catalog,
+            "http://video-catalog.discovery.svc.cluster.local:3000"
+        );
+        assert_eq!(ep.search, "http://search.discovery.svc.cluster.local:3000");
+    }
+
+    #[test]
+    fn in_cluster_endpoints_name_every_missing_variable() {
+        let err = Endpoints::in_cluster(|key| match key {
+            "CANARY_SOCIAL_URL" | "CANARY_SEARCH_URL" => None,
+            "CANARY_UPLOAD_URL" => Some("  ".to_string()),
+            other => in_cluster_vars(other),
+        })
+        .expect_err("three are missing");
+        assert!(err.contains("CANARY_UPLOAD_URL"), "{err}");
+        assert!(err.contains("CANARY_SOCIAL_URL"), "{err}");
+        assert!(err.contains("CANARY_SEARCH_URL"), "{err}");
+        assert!(!err.contains("CANARY_IDENTITY_URL"), "{err}");
     }
 
     #[test]

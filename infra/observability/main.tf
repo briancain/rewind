@@ -76,6 +76,12 @@ locals {
 
   services = ["identity", "video-catalog", "upload", "streaming", "social", "search", "transcode", "frontend"]
 
+  # Workloads run in per-team namespaces; each region's env root publishes the map.
+  namespaces = {
+    for r in var.regions :
+    r => sort(distinct(values(data.terraform_remote_state.region[r].outputs.service_namespaces)))
+  }
+
   # Each region occupies a vertical band: a height-2 header text widget, then the metric grid
   # (original single-region layout offset by +2), a diagnostics row at +38, an L7 traffic /
   # edge-harm diagnostics row at +44, and a 4xx-attribution row at +50. Band height = 56; region
@@ -340,7 +346,7 @@ locals {
           region = r
           metrics = [
             for svc in local.services :
-            ["ContainerInsights", "service_number_of_running_pods", "ClusterName", var.name, "Namespace", "rewind", "Service", svc, { stat = "Minimum", period = 300, label = svc }]
+            ["ContainerInsights", "service_number_of_running_pods", "ClusterName", var.name, "Namespace", data.terraform_remote_state.region[r].outputs.service_namespaces[svc], "Service", svc, { stat = "Minimum", period = 300, label = svc }]
           ]
           view = "timeSeries"
         }
@@ -355,7 +361,7 @@ locals {
           title  = "Pod Restarts & Dependency Health (diagnostic)"
           region = r
           metrics = [
-            [{ expression = "SEARCH('{ContainerInsights,ClusterName,FullPodName,Namespace,PodName} MetricName=\"pod_number_of_container_restarts\" Namespace=\"rewind\"', 'Maximum', 300)", id = "restarts", label = "pod restarts" }],
+            [{ expression = "SEARCH('{ContainerInsights,ClusterName,FullPodName,Namespace,PodName} MetricName=\"pod_number_of_container_restarts\" ClusterName=\"${var.name}\" (${join(" OR ", [for n in local.namespaces[r] : "Namespace=\"${n}\""])})', 'Maximum', 300)", id = "restarts", label = "pod restarts" }],
             [{ expression = "SEARCH('{AWS/DynamoDB,Operation,TableName} MetricName=\"SystemErrors\"', 'Sum', 300)", id = "ddberr", label = "DDB SystemErrors" }],
             [{ expression = "SEARCH('{AWS/ApplicationELB,LoadBalancer,TargetGroup} MetricName=\"UnHealthyHostCount\" LoadBalancer=\"${data.terraform_remote_state.region[r].outputs.alb_arn_suffix}\"', 'Maximum', 60)", id = "unhealthy", label = "ALB unhealthy hosts" }],
             ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", local.completions_queue_name, { stat = "Maximum", period = 60, label = "Completions queue age (s)" }],

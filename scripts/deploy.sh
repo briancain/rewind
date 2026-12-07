@@ -29,6 +29,25 @@ TF_OUT=$(cd "$TF_DIR" && terraform output -json)
 
 tf() { echo "$TF_OUT" | python3 -c "import sys,json; print(json.load(sys.stdin)$1)"; }
 
+# Each workload runs in its owning team's namespace, set once in the env root's service_namespaces
+# map. ns <workload> prints it; svc_url <service> is that Service's in-cluster address, which the
+# frontend proxy and the canary call. The full name is needed because callers sit in other namespaces.
+if ! echo "$TF_OUT" | python3 -c "import sys,json; sys.exit(0 if 'service_namespaces' in json.load(sys.stdin) else 1)"; then
+  echo "✗ $TF_DIR has no service_namespaces output. Run terraform apply there first." >&2
+  exit 1
+fi
+ns() { tf "['service_namespaces']['value']['$1']"; }
+svc_url() { echo "http://$1.$(ns "$1").svc.cluster.local:3000"; }
+NAMESPACES=$(echo "$TF_OUT" | python3 -c "import sys,json; print(' '.join(sorted(set(json.load(sys.stdin)['service_namespaces']['value'].values()))))")
+# A missing entry would make ns print nothing and helm fall back to the default namespace, so check
+# every workload this script deploys before building anything.
+for w in "${SERVICES[@]}" transcode-reconcile delete-cleanup-reconcile frontend canary; do
+  if [ -z "$(ns "$w" 2>/dev/null)" ]; then
+    echo "✗ service_namespaces in $TF_DIR has no namespace for $w." >&2
+    exit 1
+  fi
+done
+
 REGION=$(tf "['region']['value']")
 CLUSTER=$(tf "['cluster_name']['value']")
 SQS_URL=$(tf "['sqs_queue_url']['value']")
@@ -188,7 +207,7 @@ for svc in "${SERVICES[@]}"; do
   echo "  → $svc"
   helm upgrade --install "$svc" "$ROOT/helm/rewind-service" \
     -f "$ROOT/helm/values/${svc}.yaml" \
-    --namespace rewind \
+    --namespace "$(ns "$svc")" \
     "${SETS[@]}" \
     --wait --timeout 300s
 done
@@ -203,7 +222,7 @@ echo "  → transcode-reconcile (CronJob)"
 TRANSCODE_REPO=$(tf "['ecr_repository_urls']['value']['transcode']")
 helm upgrade --install transcode-reconcile "$ROOT/helm/rewind-service" \
   -f "$ROOT/helm/values/transcode-reconcile.yaml" \
-  --namespace rewind \
+  --namespace "$(ns transcode-reconcile)" \
   --set image.repository="$TRANSCODE_REPO" \
   --set image.tag="$TAG" \
   --set serviceAccount.roleArn="$(role_arn transcode-reconcile)" \
@@ -223,7 +242,7 @@ echo "  → delete-cleanup-reconcile (CronJob)"
 CLEANUP_REPO=$(tf "['ecr_repository_urls']['value']['delete-cleanup']")
 helm upgrade --install delete-cleanup-reconcile "$ROOT/helm/rewind-service" \
   -f "$ROOT/helm/values/delete-cleanup-reconcile.yaml" \
-  --namespace rewind \
+  --namespace "$(ns delete-cleanup-reconcile)" \
   --set image.repository="$CLEANUP_REPO" \
   --set image.tag="$TAG" \
   --set serviceAccount.roleArn="$(role_arn delete-cleanup-reconcile)" \
@@ -251,15 +270,15 @@ echo "  → frontend"
 # keeps these addresses out of the client bundle.
 helm upgrade --install frontend "$ROOT/helm/rewind-service" \
   -f "$ROOT/helm/values/frontend.yaml" \
-  --namespace rewind \
+  --namespace "$(ns frontend)" \
   --set image.repository="$FRONTEND_REPO" \
   --set image.tag="$TAG" \
-  --set "env[0].name=IDENTITY_URL,env[0].value=http://identity:3000" \
-  --set "env[1].name=CATALOG_URL,env[1].value=http://video-catalog:3000" \
-  --set "env[2].name=UPLOAD_URL,env[2].value=http://upload:3000" \
-  --set "env[3].name=STREAMING_URL,env[3].value=http://streaming:3000" \
-  --set "env[4].name=SOCIAL_URL,env[4].value=http://social:3000" \
-  --set "env[5].name=SEARCH_URL,env[5].value=http://search:3000" \
+  --set "env[0].name=IDENTITY_URL,env[0].value=$(svc_url identity)" \
+  --set "env[1].name=CATALOG_URL,env[1].value=$(svc_url video-catalog)" \
+  --set "env[2].name=UPLOAD_URL,env[2].value=$(svc_url upload)" \
+  --set "env[3].name=STREAMING_URL,env[3].value=$(svc_url streaming)" \
+  --set "env[4].name=SOCIAL_URL,env[4].value=$(svc_url social)" \
+  --set "env[5].name=SEARCH_URL,env[5].value=$(svc_url search)" \
   --wait --timeout 300s
 
 # --- Canary ---
@@ -278,7 +297,7 @@ finch push "${CANARY_REPO}:${TAG}"
 
 echo "  → canary (CronJobs)"
 helm upgrade --install canary "$ROOT/helm/canary" \
-  --namespace rewind \
+  --namespace "$(ns canary)" \
   --set image.repository="$CANARY_REPO" \
   --set image.tag="$TAG" \
   --set serviceAccount.roleArn="$(role_arn canary)" \
@@ -287,8 +306,17 @@ helm upgrade --install canary "$ROOT/helm/canary" \
   --set config.cdnBase="https://cdn.${DOMAIN}" \
   --set config.tablePrefix="$TABLE_PREFIX" \
   --set config.videoBucket="$BUCKET_VIDEOS" \
-  --set config.rawBucket="$BUCKET_RAW"
+  --set config.rawBucket="$BUCKET_RAW" \
+  --set endpoints.identity="$(svc_url identity)" \
+  --set endpoints.catalog="$(svc_url video-catalog)" \
+  --set endpoints.upload="$(svc_url upload)" \
+  --set endpoints.streaming="$(svc_url streaming)" \
+  --set endpoints.social="$(svc_url social)" \
+  --set endpoints.search="$(svc_url search)"
 
 echo ""
 echo "✓ Deploy complete!"
-kubectl get pods -n rewind
+for n in $NAMESPACES; do
+  echo "--- $n"
+  kubectl get pods -n "$n"
+done

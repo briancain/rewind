@@ -23,7 +23,6 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REGION="${REGION:-us-west-2}"
 TF_DIR="$ROOT/infra/environments/dev/${REGION}"
 PROFILE="rewind"
-NAMESPACE="rewind"
 SECRET="canary-credentials"
 
 usage() { echo "Usage: ./scripts/canary.sh {setup|shallow|deep|enable|disable}"; exit 1; }
@@ -39,6 +38,17 @@ REGION=$(tf "['region']['value']")
 CLUSTER=$(tf "['cluster_name']['value']")
 DOMAIN=$(tf "['domain']['value']")
 TABLE_PREFIX=$(tf "['dynamodb_table_prefix']['value']")
+# The canary's namespace, from the env root's service_namespaces map (deploy.sh reads the same one).
+NAMESPACE=$(tf "['service_namespaces']['value']['canary']")
+# The setup Job calls the services inside the cluster, like the CronJobs: the public host requires a
+# login. Same addresses deploy.sh gives the CronJobs.
+svc_url() { echo "http://$1.$(tf "['service_namespaces']['value']['$1']").svc.cluster.local:3000"; }
+IDENTITY_URL=$(svc_url identity)
+CATALOG_URL=$(svc_url video-catalog)
+UPLOAD_URL=$(svc_url upload)
+STREAMING_URL=$(svc_url streaming)
+SOCIAL_URL=$(svc_url social)
+SEARCH_URL=$(svc_url search)
 
 echo "▶ Updating kubeconfig..."
 aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" --profile "$PROFILE" >/dev/null 2>&1
@@ -108,6 +118,20 @@ spec:
           env:
             - name: CANARY_DOMAIN
               value: "$DOMAIN"
+            - name: CANARY_IN_CLUSTER
+              value: "true"
+            - name: CANARY_IDENTITY_URL
+              value: "$IDENTITY_URL"
+            - name: CANARY_CATALOG_URL
+              value: "$CATALOG_URL"
+            - name: CANARY_UPLOAD_URL
+              value: "$UPLOAD_URL"
+            - name: CANARY_STREAMING_URL
+              value: "$STREAMING_URL"
+            - name: CANARY_SOCIAL_URL
+              value: "$SOCIAL_URL"
+            - name: CANARY_SEARCH_URL
+              value: "$SEARCH_URL"
             - name: CANARY_REGION
               value: "$REGION"
             - name: AWS_DEFAULT_REGION

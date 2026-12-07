@@ -72,6 +72,10 @@ spec:
                   value: {{ $.Values.config.verifyCascade | quote }}
                 - name: CANARY_EMIT_METRICS
                   value: {{ $.Values.config.emitMetrics | quote }}
+                {{- range $svc, $url := $.Values.endpoints }}
+                - name: {{ printf "CANARY_%s_URL" (upper $svc) }}
+                  value: {{ $url | quote }}
+                {{- end }}
               resources:
                 {{- toYaml $.Values.resources | nindent 16 }}
 {{- end }}

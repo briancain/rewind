@@ -16,7 +16,13 @@ async fn main() {
     let mode = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "shallow".to_string());
-    let cfg = CanaryConfig::from_env();
+    let cfg = match CanaryConfig::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(error = %e, "invalid canary configuration");
+            std::process::exit(2);
+        }
+    };
     tracing::info!(
         mode = %mode,
         cloud = cfg.domain.is_some(),

@@ -592,6 +592,33 @@ retries `UnprocessedKeys` and fails instead of returning a partial answer. The f
 `lib/batch.ts`, used by the feed, search results and the watch page's comment authors. Each role's
 `BatchGetItem` grant is scoped to the one table it reads.
 
+#### 10.15 Namespaces per team
+
+Each workload runs in the namespace of the team that owns it, the way a company with several teams
+splits one cluster: `accounts` (identity), `discovery` (video-catalog, search and its reindex Job),
+`engagement` (social), `media` (upload, transcode, streaming, delete-cleanup and both reconcile
+CronJobs), `web` (frontend) and `monitoring` (canary). A namespace exists only once something runs
+in it.
+
+**One map.** The `service_namespaces` local in each env root is the only place a workload's
+namespace is set. Terraform creates the namespaces from it and the IRSA module binds each role to
+`system:serviceaccount:<namespace>:<workload>` from it (and refuses a role with no entry). It is an
+output, and `deploy.sh`, `canary.sh`, `reindex.sh` and `status.sh` read it, so no script names a
+namespace. Moving a workload trusts the old and new namespace together for the length of the move
+(the module's `legacy_namespace`), so pods still running in the old one keep their AWS access.
+
+**Calls across namespaces.** The frontend proxy and the canary reach each service by its full
+Service name, `http://<service>.<namespace>.svc.cluster.local:3000`. `deploy.sh` builds both lists
+from the map; the canary reads its addresses from `CANARY_<SERVICE>_URL` and refuses to start
+in-cluster if one is missing, so it can't silently call a Service that no longer exists.
+
+**Edge.** The authenticating ALB's `TargetGroupBinding` lives in `web`, next to the frontend Service
+it registers. Secrets don't cross namespaces: `canary-credentials` lives in `monitoring`.
+
+**Gaps kept on purpose.** Namespaces here separate ownership, not traffic: there is no NetworkPolicy,
+so any pod can still call any Service, and there are no ResourceQuotas or LimitRanges, so one team's
+workload can starve another's on a shared node.
+
 #### 10.12 Status
 
 The MVP and all the post-MVP work above are built and live in both regions, now behind SSO on a single

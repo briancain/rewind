@@ -59,6 +59,26 @@ locals {
   # bare apply always preserves replication; it's set false only for the one-time cold bootstrap of
   # a region before its peer's buckets exist, then restored via a reviewed commit.
   peer_region = var.enable_replication ? local.peer_region_map[var.region] : ""
+
+  # The Kubernetes namespace each workload runs in, one per owning team, the way a company with
+  # several teams would split one cluster. Every workload with an IRSA role must be listed (the irsa
+  # module checks). deploy.sh and the operational scripts read this from the `service_namespaces`
+  # output, so this map is the one place a workload's namespace is set. Keep it the same in every
+  # region.
+  service_namespaces = {
+    identity                 = "accounts"
+    video-catalog            = "discovery"
+    search                   = "discovery"
+    social                   = "engagement"
+    upload                   = "media"
+    transcode                = "media"
+    streaming                = "media"
+    delete-cleanup           = "media"
+    transcode-reconcile      = "media"
+    delete-cleanup-reconcile = "media"
+    frontend                 = "web"
+    canary                   = "monitoring"
+  }
 }
 
 module "vpc" {
@@ -278,6 +298,11 @@ module "irsa" {
   mediaconvert_role_arn           = module.regional_data.mediaconvert_role_arn
   transcode_completions_queue_arn = module.regional_data.transcode_completions_queue_arn
   delete_cleanup_queue_arn        = module.regional_data.delete_cleanup_queue_arn
+
+  service_namespaces = local.service_namespaces
+  # Pods in the old shared namespace keep their AWS access while the move to per-team namespaces is
+  # under way. Remove once nothing runs there.
+  legacy_namespace = "rewind"
 }
 
 module "observability" {
@@ -322,6 +347,14 @@ provider "kubernetes" {
 resource "kubernetes_namespace" "rewind" {
   metadata {
     name = "rewind"
+  }
+}
+
+resource "kubernetes_namespace" "team" {
+  for_each = toset(values(local.service_namespaces))
+
+  metadata {
+    name = each.key
   }
 }
 

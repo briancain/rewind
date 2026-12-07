@@ -28,7 +28,11 @@ echo ""
 # "rewind-dev", so without this the pod health would reflect whatever context is currently selected
 # rather than $REGION (mismatching the AWS-side sections below). Mirrors deploy.sh.
 aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" --profile "$PROFILE" >/dev/null 2>&1 || true
-PODS=$(kubectl get pods -n rewind --no-headers 2>/dev/null)
+# Workloads run in per-team namespaces, listed in the env root's service_namespaces output.
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+NAMESPACES=$(cd "$ROOT/infra/environments/dev/${REGION}" && terraform output -json service_namespaces 2>/dev/null \
+  | python3 -c "import sys,json; print(' '.join(sorted(set(json.load(sys.stdin).values()))))" 2>/dev/null || true)
+PODS=$(for n in $NAMESPACES; do kubectl get pods -n "$n" --no-headers 2>/dev/null; done)
 
 # Report the health of long-running workloads (the request-serving services + SQS-worker
 # Deployments). CronJob pods (canary, transcode-reconcile, delete-cleanup-reconcile) run to
