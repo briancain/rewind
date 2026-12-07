@@ -56,9 +56,7 @@ async fn main() {
 
     let app = shared::middleware::with_logging(app);
 
-    let addr = format!("0.0.0.0:{}", config.port);
-    tracing::info!("listening on {}", addr);
-    let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
+    let listener = shared::server::listen(&config).await;
 
     // Run the HTTP server, and (when configured) the stream consumer, concurrently.
     match (sqs, stream_queue_url) {

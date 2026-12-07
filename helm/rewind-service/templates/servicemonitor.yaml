@@ -1,0 +1,18 @@
+{{- if and .Values.metrics.enabled (not .Values.cronjob.enabled) }}
+# Prometheus scrapes this release's metrics port. Prometheus selects ServiceMonitors in every
+# namespace, so this needs no label tying it to the monitoring release.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app: {{ .Release.Name }}
+spec:
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ .Values.metrics.interval }}
+{{- end }}

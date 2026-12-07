@@ -22,6 +22,9 @@ pub async fn run(state: AppState) {
     }
 }
 
+/// Queue name in the `messaging_destination_name` metric label.
+const QUEUE: &str = "transcode-jobs";
+
 async fn poll_and_process(state: &AppState) -> Result<usize, AppError> {
     let resp = state
         .sqs
@@ -39,16 +42,20 @@ async fn poll_and_process(state: &AppState) -> Result<usize, AppError> {
     for msg in messages {
         let body = msg.body().unwrap_or("{}");
         let receipt = msg.receipt_handle().unwrap_or_default().to_string();
+        let started = std::time::Instant::now();
 
         match serde_json::from_str::<TranscodeJob>(body) {
             Ok(job) => {
                 if let Err(e) = process_job(state, &job).await {
                     tracing::error!(video_id = %job.video_id, error = %e, "failed to process job");
+                    shared::metrics::record_message(QUEUE, Some("processing"), started.elapsed());
                     continue;
                 }
+                shared::metrics::record_message(QUEUE, None, started.elapsed());
             }
             Err(e) => {
                 tracing::error!(error = %e, body, "failed to parse message");
+                shared::metrics::record_message(QUEUE, Some("parse"), started.elapsed());
             }
         }
 

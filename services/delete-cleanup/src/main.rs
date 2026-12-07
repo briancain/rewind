@@ -66,9 +66,7 @@ async fn main() {
 
     // Health server for k8s liveness/readiness probes.
     let app = Router::new().route("/health", get(health_check));
-    let addr = format!("0.0.0.0:{}", config.port);
-    tracing::info!("health server on {}", addr);
-    let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
+    let listener = shared::server::listen(&config).await;
     axum::serve(listener, app).await.unwrap();
 }
 

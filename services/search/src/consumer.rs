@@ -35,6 +35,9 @@ pub async fn run(sqs: SqsClient, queue_url: String, client: SearchClient) {
 
 /// One receive → process → delete cycle. Returns the number of messages received.
 /// Exposed (not just the infinite loop) so integration tests can drive a single cycle.
+/// Queue name in the `messaging_destination_name` metric label.
+const QUEUE: &str = "search-index-events";
+
 pub async fn poll_once(
     sqs: &SqsClient,
     queue_url: &str,
@@ -55,9 +58,11 @@ pub async fn poll_once(
     for msg in messages {
         let body = msg.body().unwrap_or("");
         let receipt = msg.receipt_handle().unwrap_or_default().to_string();
+        let started = std::time::Instant::now();
 
         match process_message(client, body).await {
             Ok(()) => {
+                shared::metrics::record_message(QUEUE, None, started.elapsed());
                 // Only delete after successful processing.
                 if let Err(e) = sqs
                     .delete_message()
@@ -70,6 +75,7 @@ pub async fn poll_once(
                 }
             }
             Err(e) => {
+                shared::metrics::record_message(QUEUE, Some("processing"), started.elapsed());
                 // Leave the message on the queue for redrive / DLQ. Idempotency makes the retry safe.
                 tracing::error!(error = %e, "failed to process stream message; leaving for redrive");
             }

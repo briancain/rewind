@@ -1,8 +1,16 @@
+use std::net::{IpAddr, Ipv4Addr};
+
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
 pub struct ServiceConfig {
     pub port: u16,
+    /// Address the listeners bind to. Defaults to loopback so a service started on a laptop isn't
+    /// reachable from the network; the cluster sets `BIND_ADDR=0.0.0.0` (pod network only).
+    pub bind_addr: IpAddr,
+    /// Port for the Prometheus metrics listener. Off unless `METRICS_PORT` is set, so several
+    /// services started side by side on one host don't fight over it.
+    pub metrics_port: Option<u16>,
     pub service_name: String,
     pub dynamodb_endpoint: Option<String>,
 }
@@ -14,6 +22,12 @@ impl ServiceConfig {
                 .unwrap_or_else(|_| "3000".to_string())
                 .parse()
                 .expect("PORT must be a number"),
+            bind_addr: std::env::var("BIND_ADDR")
+                .map(|v| v.parse().expect("BIND_ADDR must be an IP address"))
+                .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            metrics_port: std::env::var("METRICS_PORT")
+                .ok()
+                .map(|v| v.parse().expect("METRICS_PORT must be a number")),
             service_name: service_name.to_string(),
             dynamodb_endpoint: std::env::var("DYNAMODB_ENDPOINT").ok(),
         }
@@ -36,8 +50,12 @@ mod tests {
         let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("PORT");
         std::env::remove_var("DYNAMODB_ENDPOINT");
+        std::env::remove_var("BIND_ADDR");
+        std::env::remove_var("METRICS_PORT");
         let config = ServiceConfig::from_env("test-svc");
         assert_eq!(config.port, 3000);
+        assert_eq!(config.bind_addr, IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert!(config.metrics_port.is_none());
         assert_eq!(config.service_name, "test-svc");
         assert!(config.dynamodb_endpoint.is_none());
     }
@@ -49,6 +67,27 @@ mod tests {
         let config = ServiceConfig::from_env("identity");
         assert_eq!(config.port, 8080);
         std::env::remove_var("PORT");
+    }
+
+    #[test]
+    fn from_env_bind_addr_and_metrics_port() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("BIND_ADDR", "0.0.0.0");
+        std::env::set_var("METRICS_PORT", "9102");
+        let config = ServiceConfig::from_env("svc");
+        std::env::remove_var("BIND_ADDR");
+        std::env::remove_var("METRICS_PORT");
+        assert_eq!(config.bind_addr, IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        assert_eq!(config.metrics_port, Some(9102));
+    }
+
+    #[test]
+    fn from_env_rejects_an_empty_bind_addr() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("BIND_ADDR", "");
+        let result = std::panic::catch_unwind(|| ServiceConfig::from_env("svc"));
+        std::env::remove_var("BIND_ADDR");
+        assert!(result.is_err());
     }
 
     #[test]

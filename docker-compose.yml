@@ -3,13 +3,13 @@ services:
   dynamodb-local:
     image: amazon/dynamodb-local:latest
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     command: ["-jar", "DynamoDBLocal.jar", "-sharedDb"]
 
   localstack:
     image: localstack/localstack:4.4
     ports:
-      - "4566:4566"
+      - "127.0.0.1:4566:4566"
     environment:
       - SERVICES=s3,sqs
       - GATEWAY_LISTEN=0.0.0.0:4566
@@ -17,7 +17,7 @@ services:
   opensearch:
     image: opensearchproject/opensearch:2
     ports:
-      - "9200:9200"
+      - "127.0.0.1:9200:9200"
     environment:
       - discovery.type=single-node
       - DISABLE_SECURITY_PLUGIN=true
@@ -31,9 +31,10 @@ services:
       args:
         SERVICE_NAME: identity
     ports:
-      - "8080:3000"
+      - "127.0.0.1:8080:3000"
     environment:
       - PORT=3000
+      - BIND_ADDR=0.0.0.0
       - DYNAMODB_ENDPOINT=http://dynamodb-local:8000
       - DISABLE_SES=1
       - AWS_ACCESS_KEY_ID=test
@@ -49,9 +50,10 @@ services:
       args:
         SERVICE_NAME: video-catalog
     ports:
-      - "8081:3000"
+      - "127.0.0.1:8081:3000"
     environment:
       - PORT=3000
+      - BIND_ADDR=0.0.0.0
       - DYNAMODB_ENDPOINT=http://dynamodb-local:8000
       - AWS_ACCESS_KEY_ID=test
       - AWS_SECRET_ACCESS_KEY=test
@@ -66,9 +68,10 @@ services:
       args:
         SERVICE_NAME: upload
     ports:
-      - "8082:3000"
+      - "127.0.0.1:8082:3000"
     environment:
       - PORT=3000
+      - BIND_ADDR=0.0.0.0
       - DYNAMODB_ENDPOINT=http://dynamodb-local:8000
       - S3_ENDPOINT=http://localstack:4566
       - SQS_ENDPOINT=http://localstack:4566
@@ -86,9 +89,10 @@ services:
       args:
         SERVICE_NAME: streaming
     ports:
-      - "8083:3000"
+      - "127.0.0.1:8083:3000"
     environment:
       - PORT=3000
+      - BIND_ADDR=0.0.0.0
       - DYNAMODB_ENDPOINT=http://dynamodb-local:8000
       - S3_ENDPOINT=http://localstack:4566
       - AWS_ACCESS_KEY_ID=test
@@ -105,9 +109,10 @@ services:
       args:
         SERVICE_NAME: social
     ports:
-      - "8084:3000"
+      - "127.0.0.1:8084:3000"
     environment:
       - PORT=3000
+      - BIND_ADDR=0.0.0.0
       - DYNAMODB_ENDPOINT=http://dynamodb-local:8000
       - AWS_ACCESS_KEY_ID=test
       - AWS_SECRET_ACCESS_KEY=test
@@ -122,9 +127,10 @@ services:
       args:
         SERVICE_NAME: search
     ports:
-      - "8085:3000"
+      - "127.0.0.1:8085:3000"
     environment:
       - PORT=3000
+      - BIND_ADDR=0.0.0.0
       - OPENSEARCH_ENDPOINT=http://opensearch:9200
     depends_on:
       - opensearch
@@ -137,6 +143,7 @@ services:
         SERVICE_NAME: transcode
     environment:
       - PORT=3000
+      - BIND_ADDR=0.0.0.0
       - DYNAMODB_ENDPOINT=http://dynamodb-local:8000
       - SQS_ENDPOINT=http://localstack:4566
       - DISABLE_MEDIACONVERT=1

@@ -25,6 +25,13 @@ health:
   initialDelaySeconds: 5
   periodSeconds: 10
 
+# Prometheus metrics on a second port, never the app port (so never through the load balancer).
+# Renders the container port, the Service port and a ServiceMonitor for non-cronjob releases.
+metrics:
+  enabled: true
+  port: 9102
+  interval: 30s
+
 # PodDisruptionBudget (rendered for non-cronjob releases — see templates/pdb.yaml).
 pdb:
   maxUnavailable: 1

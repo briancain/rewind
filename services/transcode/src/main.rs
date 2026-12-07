@@ -54,9 +54,7 @@ async fn main() {
 
     // Health server (liveness). The SQS consumers run as background tasks.
     let health_app = Router::new().route("/health", get(shared::health::health_check));
-    let addr = format!("0.0.0.0:{}", config.port);
-    tracing::info!("health server on {}", addr);
-    let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
+    let listener = shared::server::listen(&config).await;
 
     // Transcode-jobs consumer (always) + MediaConvert completion consumer (cloud only).
     let jobs_state = state.clone();

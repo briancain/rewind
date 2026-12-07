@@ -224,6 +224,9 @@ pub async fn run(state: AppState) {
     }
 }
 
+/// Queue name in the `messaging_destination_name` metric label.
+const COMPLETIONS_QUEUE: &str = "transcode-completions";
+
 async fn poll_once(state: &AppState, queue_url: &str) -> Result<usize, AppError> {
     let resp = state
         .sqs
@@ -240,8 +243,14 @@ async fn poll_once(state: &AppState, queue_url: &str) -> Result<usize, AppError>
 
     for msg in messages {
         let body = msg.body().unwrap_or("{}");
+        let started = std::time::Instant::now();
         match parse_completion(body) {
             CompletionOutcome::Ignored => {
+                shared::metrics::record_message(
+                    COMPLETIONS_QUEUE,
+                    Some("ignored"),
+                    started.elapsed(),
+                );
                 // The EventBridge rule only forwards COMPLETE/ERROR, so an Ignored result here means
                 // a terminal event we couldn't turn into an action (missing video_id/manifest or
                 // unparseable). Log it — otherwise the video would sit in `processing` with no clue.
@@ -250,8 +259,14 @@ async fn poll_once(state: &AppState, queue_url: &str) -> Result<usize, AppError>
             outcome => {
                 if let Err(e) = apply_outcome(state, outcome).await {
                     tracing::error!(error = %e, "failed to apply completion; leaving message for retry");
+                    shared::metrics::record_message(
+                        COMPLETIONS_QUEUE,
+                        Some("processing"),
+                        started.elapsed(),
+                    );
                     continue; // don't delete — let SQS redeliver / DLQ
                 }
+                shared::metrics::record_message(COMPLETIONS_QUEUE, None, started.elapsed());
             }
         }
         if let Some(receipt) = msg.receipt_handle() {

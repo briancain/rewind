@@ -1,5 +1,10 @@
+use std::time::Instant;
+
 use axum::{
+    extract::MatchedPath,
     http::{HeaderMap, Request},
+    middleware::{self, Next},
+    response::Response,
     Router,
 };
 use tower_http::{
@@ -29,12 +34,32 @@ pub fn client_ip(headers: &HeaderMap) -> Option<&str> {
         .find(|entry| !entry.is_empty())
 }
 
-/// Wraps a Router with production logging middleware:
+/// Records each request's duration in `shared::metrics`, labelled by the matched route template.
+async fn record_metrics(req: Request<axum::body::Body>, next: Next) -> Response {
+    let method = req.method().clone();
+    let route = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|p| p.as_str().to_owned());
+    let started = Instant::now();
+    let response = next.run(req).await;
+    crate::metrics::record_http(
+        &method,
+        route.as_deref(),
+        response.status(),
+        started.elapsed(),
+    );
+    response
+}
+
+/// Wraps a Router with production logging and metrics middleware:
 /// - Request ID generation (x-request-id)
 /// - Request ID propagation to responses
 /// - Request/response tracing (method, path, client IP, status, latency)
+/// - Request duration per route (Prometheus, see `shared::metrics`)
 pub fn with_logging<S: Clone + Send + Sync + 'static>(app: Router<S>) -> Router<S> {
-    app.layer(PropagateRequestIdLayer::x_request_id())
+    app.layer(middleware::from_fn(record_metrics))
+        .layer(PropagateRequestIdLayer::x_request_id())
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(|req: &Request<_>| {
@@ -85,6 +110,35 @@ pub fn with_logging<S: Clone + Send + Sync + 'static>(app: Router<S>) -> Router<
 mod tests {
     use super::client_ip;
     use axum::http::HeaderMap;
+
+    #[tokio::test]
+    async fn requests_are_recorded_under_their_route_template() {
+        use axum::{body::Body, http::Request, routing::get, Router};
+        use tower::ServiceExt;
+
+        let app = super::with_logging(
+            Router::new().route("/middleware-test/{id}", get(|| async { "ok" })),
+        );
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/middleware-test/abc123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        let text = crate::metrics::render();
+        assert!(
+            text.contains(r#"http_route="/middleware-test/{id}""#),
+            "{text}"
+        );
+        assert!(
+            !text.contains("abc123"),
+            "raw path leaked into labels: {text}"
+        );
+    }
 
     fn headers_with_xff(value: &str) -> HeaderMap {
         let mut h = HeaderMap::new();

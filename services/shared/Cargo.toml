@@ -20,3 +20,4 @@ tower-http = { workspace = true }
 tower = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
+prometheus-client = { workspace = true }

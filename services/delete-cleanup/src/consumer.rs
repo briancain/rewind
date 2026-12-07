@@ -34,6 +34,9 @@ pub async fn run(state: AppState) {
 
 /// One receive -> process -> delete cycle. Returns the number of messages received. Exposed (not
 /// just `run`) so integration tests can drive a single cycle.
+/// Queue name in the `messaging_destination_name` metric label.
+const QUEUE: &str = "delete-cleanup";
+
 pub async fn poll_once(state: &AppState) -> Result<usize, AppError> {
     let resp = state
         .sqs
@@ -51,9 +54,11 @@ pub async fn poll_once(state: &AppState) -> Result<usize, AppError> {
     for msg in messages {
         let body = msg.body().unwrap_or("");
         let receipt = msg.receipt_handle().unwrap_or_default().to_string();
+        let started = std::time::Instant::now();
 
         match process_message(state, body).await {
             Ok(()) => {
+                shared::metrics::record_message(QUEUE, None, started.elapsed());
                 if let Err(e) = state
                     .sqs
                     .delete_message()
@@ -66,6 +71,7 @@ pub async fn poll_once(state: &AppState) -> Result<usize, AppError> {
                 }
             }
             Err(e) => {
+                shared::metrics::record_message(QUEUE, Some("processing"), started.elapsed());
                 // Leave on the queue for redrive / DLQ. Idempotency makes the retry safe.
                 tracing::error!(error = %e, "failed to process cleanup message; leaving for redrive");
             }

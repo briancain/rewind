@@ -11,6 +11,14 @@ import type { Instrumentation } from "next";
  * The Rust services log via the shared tracing JSON (status nested under `$.fields.status`); the
  * frontend owns its own shape here, so it logs `status` flat to match its filter.
  */
+/** Starts the Prometheus metrics listener (Node runtime only; the Edge runtime has no sockets). */
+export async function register(): Promise<void> {
+  if (process.env.NEXT_RUNTIME === "nodejs") {
+    const { startMetricsServer } = await import("./lib/metrics-server");
+    startMetricsServer();
+  }
+}
+
 export const onRequestError: Instrumentation.onRequestError = (err, request) => {
   const message = err instanceof Error ? err.message : String(err);
   // One structured record per error, to stderr.

@@ -12,6 +12,7 @@
 
 import { NextRequest } from "next/server";
 import { UPSTREAMS, isServiceName } from "@/lib/upstreams";
+import { proxyRouteLabel, recordRequest } from "@/lib/metrics";
 
 // Never cache or statically evaluate a proxied API response.
 export const dynamic = "force-dynamic";
@@ -42,10 +43,19 @@ const UPSTREAM_TIMEOUT_MS = Number(process.env.PROXY_TIMEOUT_MS) || 15_000;
 /** Statuses that must not carry a response body, per the HTTP spec. */
 const BODILESS_STATUSES = new Set([204, 205, 304]);
 
-async function proxy(
-  req: NextRequest,
-  ctx: { params: Promise<{ service: string; path?: string[] }> }
-): Promise<Response> {
+type ProxyContext = { params: Promise<{ service: string; path?: string[] }> };
+
+/** Times every proxied request into the frontend's request-duration histogram. */
+async function timedProxy(req: NextRequest, ctx: ProxyContext): Promise<Response> {
+  const started = performance.now();
+  const { service } = await ctx.params;
+  const response = await proxy(req, ctx);
+  const route = proxyRouteLabel(isServiceName(service) ? service : null);
+  recordRequest(req.method, route, response.status, (performance.now() - started) / 1000);
+  return response;
+}
+
+async function proxy(req: NextRequest, ctx: ProxyContext): Promise<Response> {
   const { service, path } = await ctx.params;
 
   if (!isServiceName(service)) {
@@ -116,9 +126,9 @@ async function proxy(
   }
 }
 
-export const GET = proxy;
-export const HEAD = proxy;
-export const POST = proxy;
-export const PUT = proxy;
-export const PATCH = proxy;
-export const DELETE = proxy;
+export const GET = timedProxy;
+export const HEAD = timedProxy;
+export const POST = timedProxy;
+export const PUT = timedProxy;
+export const PATCH = timedProxy;
+export const DELETE = timedProxy;

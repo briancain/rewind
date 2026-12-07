@@ -39,10 +39,24 @@ spec:
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
-            - containerPort: {{ .Values.container.port }}
+            - name: http
+              containerPort: {{ .Values.container.port }}
+            {{- if .Values.metrics.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+            {{- end }}
           env:
             - name: PORT
               value: "{{ .Values.container.port }}"
+            # The binaries bind loopback unless told otherwise; in a pod, listen on the pod network.
+            # No hostPort and a ClusterIP Service, so nothing outside the cluster reaches either port
+            # except the load balancer, which targets only the app port.
+            - name: BIND_ADDR
+              value: "0.0.0.0"
+            {{- if .Values.metrics.enabled }}
+            - name: METRICS_PORT
+              value: "{{ .Values.metrics.port }}"
+            {{- end }}
             {{- range .Values.env }}
             - name: {{ .name }}
               value: "{{ .value }}"

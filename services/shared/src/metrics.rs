@@ -1,0 +1,203 @@
+//! Prometheus metrics for every service: request duration per route, and message processing time
+//! for the SQS consumers.
+//!
+//! Names and labels follow the OpenTelemetry semantic conventions (`http.server.request.duration`,
+//! `messaging.process.duration`) as Prometheus spells them, so dashboards and alerts read the same
+//! across services. Labels are bounded on purpose: the route is the matched route template, never
+//! the raw path, and unknown methods collapse to `_OTHER`, so a scanner can't create series.
+//!
+//! The registry is process-global because every request and every message records into it, and the
+//! metrics listener (see `shared::server`) is the only reader.
+
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use axum::{
+    http::{header, Method, StatusCode},
+    response::IntoResponse,
+    routing::get,
+    Router,
+};
+use prometheus_client::{
+    encoding::{text::encode, EncodeLabelSet},
+    metrics::{family::Family, histogram::Histogram},
+    registry::{Registry, Unit},
+};
+
+/// Bucket boundaries in seconds: the OpenTelemetry default for `http.server.request.duration`.
+const DURATION_BUCKETS: [f64; 14] = [
+    0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0,
+];
+
+/// `http_route` for a request that matched no route (404s, probes for paths we don't serve).
+pub const UNMATCHED_ROUTE: &str = "unmatched";
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct HttpLabels {
+    http_request_method: String,
+    http_route: String,
+    http_response_status_code: u16,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct MessageLabels {
+    messaging_destination_name: String,
+    /// Empty on success, which PromQL treats the same as the label being absent.
+    error_type: String,
+}
+
+type DurationFamily<L> = Family<L, Histogram, fn() -> Histogram>;
+
+struct Metrics {
+    registry: Registry,
+    http: DurationFamily<HttpLabels>,
+    messages: DurationFamily<MessageLabels>,
+}
+
+fn duration_histogram() -> Histogram {
+    Histogram::new(DURATION_BUCKETS)
+}
+
+static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
+    let mut registry = Registry::default();
+    let http: DurationFamily<HttpLabels> = Family::new_with_constructor(duration_histogram);
+    registry.register_with_unit(
+        "http_server_request_duration",
+        "Duration of HTTP server requests",
+        Unit::Seconds,
+        http.clone(),
+    );
+    let messages: DurationFamily<MessageLabels> = Family::new_with_constructor(duration_histogram);
+    registry.register_with_unit(
+        "messaging_process_duration",
+        "Duration of processing one queue message",
+        Unit::Seconds,
+        messages.clone(),
+    );
+    Metrics {
+        registry,
+        http,
+        messages,
+    }
+});
+
+/// The method label: standard methods as-is, anything else as `_OTHER`.
+fn method_label(method: &Method) -> &'static str {
+    match *method {
+        Method::GET => "GET",
+        Method::HEAD => "HEAD",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::DELETE => "DELETE",
+        Method::CONNECT => "CONNECT",
+        Method::OPTIONS => "OPTIONS",
+        Method::TRACE => "TRACE",
+        Method::PATCH => "PATCH",
+        _ => "_OTHER",
+    }
+}
+
+/// Record one finished HTTP request. `route` is the matched route template, if any.
+pub fn record_http(method: &Method, route: Option<&str>, status: StatusCode, elapsed: Duration) {
+    METRICS
+        .http
+        .get_or_create(&HttpLabels {
+            http_request_method: method_label(method).to_string(),
+            http_route: route.unwrap_or(UNMATCHED_ROUTE).to_string(),
+            http_response_status_code: status.as_u16(),
+        })
+        .observe(elapsed.as_secs_f64());
+}
+
+/// Record one processed queue message. `queue` is the logical queue name (not its URL);
+/// `error_type` is `None` on success, otherwise a short fixed class such as `"processing"`.
+pub fn record_message(queue: &'static str, error_type: Option<&'static str>, elapsed: Duration) {
+    METRICS
+        .messages
+        .get_or_create(&MessageLabels {
+            messaging_destination_name: queue.to_string(),
+            error_type: error_type.unwrap_or_default().to_string(),
+        })
+        .observe(elapsed.as_secs_f64());
+}
+
+/// The registry in the OpenMetrics text format.
+pub fn render() -> String {
+    let mut out = String::new();
+    // Writing to a String can't fail.
+    encode(&mut out, &METRICS.registry).expect("encoding metrics into a String");
+    out
+}
+
+async fn metrics_handler() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            "application/openmetrics-text; version=1.0.0; charset=utf-8",
+        )],
+        render(),
+    )
+}
+
+/// The metrics listener's router: `GET /metrics` only.
+pub fn router() -> Router {
+    Router::new().route("/metrics", get(metrics_handler))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_methods_collapse_to_other() {
+        assert_eq!(method_label(&Method::GET), "GET");
+        assert_eq!(
+            method_label(&Method::from_bytes(b"PROPFIND").unwrap()),
+            "_OTHER"
+        );
+    }
+
+    #[test]
+    fn unmatched_requests_share_one_route_label() {
+        record_http(
+            &Method::GET,
+            None,
+            StatusCode::NOT_FOUND,
+            Duration::from_millis(3),
+        );
+        let text = render();
+        assert!(text.contains(r#"http_route="unmatched""#), "{text}");
+        assert!(
+            text.contains(r#"http_response_status_code="404""#),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn requests_are_recorded_by_route_template() {
+        record_http(
+            &Method::POST,
+            Some("/videos/{id}/like"),
+            StatusCode::CREATED,
+            Duration::from_millis(40),
+        );
+        let text = render();
+        assert!(
+            text.contains("# TYPE http_server_request_duration_seconds histogram"),
+            "{text}"
+        );
+        assert!(text.contains(r#"http_route="/videos/{id}/like""#), "{text}");
+        assert!(text.contains(r#"le="0.05""#), "{text}");
+    }
+
+    #[test]
+    fn messages_record_their_error_class() {
+        record_message("test-queue", Some("processing"), Duration::from_millis(7));
+        let text = render();
+        assert!(
+            text.contains(r#"messaging_destination_name="test-queue",error_type="processing""#),
+            "{text}"
+        );
+    }
+}

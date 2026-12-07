@@ -189,7 +189,8 @@ infra/
 │   ├── regional-data/      # S3, SQS, OpenSearch, MediaConvert, EventBridge Pipes (per region)
 │   ├── irsa/               # Per-service IAM roles for pod-level AWS access
 │   ├── waf/                # Regional WAFv2 web ACL for the ALB (rate limit + managed rules)
-│   └── observability/      # Regional CloudWatch alarms + SNS email alerts
+│   ├── observability/      # Regional CloudWatch alarms + SNS email alerts
+│   └── monitoring/         # In-cluster Prometheus, Alertmanager and Grafana (kube-prometheus-stack)
 ├── data/                   # Region-neutral root: OWNS the DynamoDB tables (Global Table origin)
 ├── environments/
 │   └── dev/                # Per-region roots: us-west-2 (primary) + us-east-2 (active/active)
@@ -222,6 +223,20 @@ region-qualified (`rewind-dev-us-west-2-*`) so a second region's roles don't col
 ## Observability
 
 A global multi-region CloudWatch dashboard and per-region alarms (infra health, customer experience, search-index sync, cascade cleanup, replication, and the canary) route to an SNS email topic; container logs ship via the CloudWatch Observability addon. The [canary](docs/DESIGN.md) validates the live user journey end-to-end — the shallow tier runs on schedule in both regions (staggered), with the deep tier suspended pending vetting.
+
+### Prometheus and Grafana
+
+Each cluster runs its own Prometheus (two replicas), Alertmanager and Grafana in the `monitoring` namespace. None of them is exposed outside the cluster; reach them with a port-forward, which listens on `127.0.0.1` only:
+
+```bash
+kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3001:80   # Grafana: http://127.0.0.1:3001
+kubectl -n monitoring get secret kube-prometheus-stack-grafana \
+  -o jsonpath='{.data.admin-password}' | base64 -d; echo                     # user: admin
+kubectl -n monitoring port-forward svc/kps-prometheus 9090:9090               # Prometheus
+kubectl -n monitoring port-forward svc/kps-alertmanager 9093:9093             # Alertmanager
+```
+
+The **Rewind services** dashboard shows request rate, 5xx ratio and latency per service and route, and queue processing per SQS consumer. Every service serves its metrics on port 9102, separate from its app port.
 
 ## Continuous Integration
 
