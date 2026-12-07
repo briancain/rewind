@@ -25,7 +25,6 @@ terraform apply -auto-approve \
   -target=module.ecr \
   -target=module.regional_data \
   -target=module.irsa \
-  -target=kubernetes_namespace.rewind \
   -target=kubernetes_namespace.team
 # If the namespace step fails with "Unauthorized", the EKS access entry hasn't propagated yet —
 # just re-run the same command (the cluster is up; it succeeds on retry).

@@ -300,9 +300,6 @@ module "irsa" {
   delete_cleanup_queue_arn        = module.regional_data.delete_cleanup_queue_arn
 
   service_namespaces = local.service_namespaces
-  # Pods in the old shared namespace keep their AWS access while the move to per-team namespaces is
-  # under way. Remove once nothing runs there.
-  legacy_namespace = "rewind"
 }
 
 module "observability" {
@@ -341,12 +338,6 @@ provider "kubernetes" {
     api_version = "client.authentication.k8s.io/v1beta1"
     command     = "aws"
     args        = ["eks", "get-token", "--cluster-name", module.eks.cluster_name, "--region", var.region, "--profile", var.aws_profile]
-  }
-}
-
-resource "kubernetes_namespace" "rewind" {
-  metadata {
-    name = "rewind"
   }
 }
 
