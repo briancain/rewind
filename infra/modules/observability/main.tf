@@ -174,6 +174,11 @@ variable "log_group_prefix" {
   type        = string
 }
 
+variable "monitoring_namespace" {
+  description = "Namespace of the in-cluster Prometheus and Alertmanager"
+  type        = string
+}
+
 variable "tags" {
   type    = map(string)
   default = {}
@@ -1724,6 +1729,38 @@ resource "aws_cloudwatch_metric_alarm" "ddb_throttled" {
   tags = var.tags
 }
 
+# --- In-cluster alerting is alive ---
+# Prometheus and Alertmanager watch the cluster from inside it, so nothing in the cluster can report
+# that they are gone. These alarms are that outside check: fewer than one running pod behind each
+# Service (kube-prometheus-stack, fullnameOverride kps). Missing data is breaching because a Service
+# with no pods may stop reporting at all.
+resource "aws_cloudwatch_metric_alarm" "in_cluster_alerting_down" {
+  for_each = {
+    prometheus   = "kps-prometheus"
+    alertmanager = "kps-alertmanager"
+  }
+
+  alarm_name          = "${var.name}-${each.key}-down"
+  comparison_operator = "LessThanThreshold"
+  evaluation_periods  = 3
+  metric_name         = "service_number_of_running_pods"
+  namespace           = "ContainerInsights"
+  period              = 300
+  statistic           = "Minimum"
+  threshold           = 1
+  alarm_description   = "No running ${each.key} pod for 15 minutes: in-cluster metrics alerts are not being evaluated or sent"
+  alarm_actions       = [local.ticket_topic_arn]
+  treat_missing_data  = "breaching"
+
+  dimensions = {
+    ClusterName = var.name
+    Namespace   = var.monitoring_namespace
+    Service     = each.value
+  }
+
+  tags = var.tags
+}
+
 # --- Data source ---
 
 data "aws_caller_identity" "current" {}
@@ -1732,4 +1769,8 @@ data "aws_caller_identity" "current" {}
 
 output "sns_topic_arn" {
   value = aws_sns_topic.alerts.arn
+}
+
+output "page_topic_arn" {
+  value = aws_sns_topic.alerts_page.arn
 }

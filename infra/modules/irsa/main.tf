@@ -70,6 +70,11 @@ variable "delete_cleanup_queue_arn" {
   type        = string
 }
 
+variable "alert_page_topic_arn" {
+  description = "SNS topic Alertmanager publishes critical alerts to"
+  type        = string
+}
+
 variable "tags" {
   description = "Additional tags"
   type        = map(string)
@@ -400,6 +405,19 @@ locals {
           Effect   = "Allow"
           Action   = ["cloudwatch:PutMetricData"]
           Resource = "*"
+        },
+      ]
+    })
+
+    # Alertmanager (kube-prometheus-stack, monitoring namespace): publishes critical alerts to the
+    # page topic and nothing else.
+    alertmanager = jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Effect   = "Allow"
+          Action   = ["sns:Publish"]
+          Resource = var.alert_page_topic_arn
         },
       ]
     })

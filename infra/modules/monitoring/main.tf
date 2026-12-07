@@ -1,0 +1,111 @@
+# In-cluster metrics: kube-prometheus-stack (Prometheus Operator, two Prometheus replicas, two
+# Alertmanager replicas, Grafana, kube-state-metrics, node-exporter) plus the storage class its
+# volumes use and the Rewind service dashboard. One instance per region, scraping only its own
+# cluster. See docs/DESIGN.md §10.16.
+
+terraform {
+  required_providers {
+    helm = {
+      source = "hashicorp/helm"
+    }
+    kubernetes = {
+      source = "hashicorp/kubernetes"
+    }
+  }
+}
+
+variable "cluster_name" {
+  description = "EKS cluster name; also the `cluster` label on every series and alert"
+  type        = string
+}
+
+variable "region" {
+  description = "AWS region of the cluster (SNS SigV4 region for Alertmanager)"
+  type        = string
+}
+
+variable "namespace" {
+  description = "Namespace the stack runs in (must already exist)"
+  type        = string
+}
+
+variable "chart_version" {
+  description = "kube-prometheus-stack chart version. A major bump needs the CRD steps in the chart's UPGRADE.md first."
+  type        = string
+  default     = "94.5.0"
+}
+
+variable "alertmanager_role_arn" {
+  description = "IRSA role Alertmanager assumes to publish to SNS"
+  type        = string
+}
+
+variable "alertmanager_service_account" {
+  description = "Alertmanager's service account name; must match the subject the IRSA role trusts"
+  type        = string
+  default     = "alertmanager"
+}
+
+variable "page_topic_arn" {
+  description = "SNS topic critical alerts are sent to"
+  type        = string
+}
+
+# Auto Mode ships the EBS CSI driver but creates no StorageClass. WaitForFirstConsumer so each
+# volume is created in the zone its pod was scheduled to (Prometheus replicas are spread by zone).
+resource "kubernetes_storage_class_v1" "gp3_encrypted" {
+  metadata {
+    name = "gp3-encrypted"
+  }
+
+  storage_provisioner    = "ebs.csi.eks.amazonaws.com"
+  volume_binding_mode    = "WaitForFirstConsumer"
+  reclaim_policy         = "Delete"
+  allow_volume_expansion = true
+
+  parameters = {
+    type      = "gp3"
+    encrypted = "true"
+  }
+}
+
+resource "kubernetes_config_map_v1" "rewind_dashboard" {
+  metadata {
+    name      = "rewind-services-dashboard"
+    namespace = var.namespace
+    labels = {
+      # The Grafana sidecar loads every ConfigMap with this label in the stack's namespace.
+      grafana_dashboard = "1"
+    }
+  }
+
+  data = {
+    "rewind-services.json" = file("${path.module}/dashboards/rewind-services.json")
+  }
+}
+
+resource "helm_release" "kube_prometheus_stack" {
+  name       = "kube-prometheus-stack"
+  repository = "oci://ghcr.io/prometheus-community/charts"
+  chart      = "kube-prometheus-stack"
+  version    = var.chart_version
+  namespace  = var.namespace
+
+  values = [templatefile("${path.module}/values.yaml.tftpl", {
+    cluster_name                 = var.cluster_name
+    region                       = var.region
+    page_topic_arn               = var.page_topic_arn
+    alertmanager_role_arn        = var.alertmanager_role_arn
+    alertmanager_service_account = var.alertmanager_service_account
+    storage_class                = kubernetes_storage_class_v1.gp3_encrypted.metadata[0].name
+  })]
+
+  # First install creates the CRDs and waits for two zone-spread Prometheus volumes, which can mean
+  # Auto Mode launching a node first.
+  timeout = 900
+  wait    = true
+}
+
+output "release_name" {
+  value = helm_release.kube_prometheus_stack.name
+}

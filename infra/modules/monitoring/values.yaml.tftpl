@@ -1,0 +1,228 @@
+# kube-prometheus-stack values for Rewind (rendered by Terraform; see main.tf for the inputs).
+# Sources: the chart README and values.yaml, the EKS user guide "Fetch control plane raw metrics in
+# Prometheus format", and the Prometheus and Alertmanager configuration docs.
+
+fullnameOverride: kps
+
+defaultRules:
+  rules:
+    # etcd and kube-proxy aren't reachable on EKS Auto Mode: etcd is AWS-managed and kube-proxy runs
+    # on the node, not as a pod. Their rules would only report "absent".
+    etcd: false
+    kubeProxy: false
+    windows: false
+
+# Control plane. EKS exposes the scheduler and controller manager through the API server under
+# metrics.eks.amazonaws.com (scraped below as jobs kube-scheduler and kube-controller-manager, the
+# job names the chart's rules expect), so their Services and ServiceMonitors are off while the
+# components stay enabled for their rules and dashboards.
+kubeScheduler:
+  service:
+    enabled: false
+  serviceMonitor:
+    enabled: false
+kubeControllerManager:
+  service:
+    enabled: false
+  serviceMonitor:
+    enabled: false
+kubeEtcd:
+  enabled: false
+kubeProxy:
+  enabled: false
+# CoreDNS runs on the node in Auto Mode; there is no pod to scrape.
+coreDns:
+  enabled: false
+
+prometheusOperator:
+  nodeSelector:
+    kubernetes.io/arch: arm64
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+prometheus:
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  additionalRulesForClusterRole:
+    - apiGroups: ["metrics.eks.amazonaws.com"]
+      resources: ["kcm/metrics", "ksh/metrics"]
+      verbs: ["get"]
+  prometheusSpec:
+    replicas: 2
+    # One replica per zone, so losing a zone (or its EBS volume) leaves the other scraping.
+    podAntiAffinity: hard
+    podAntiAffinityTopologyKey: topology.kubernetes.io/zone
+    externalLabels:
+      cluster: ${cluster_name}
+      region: ${region}
+    scrapeInterval: 30s
+    evaluationInterval: 30s
+    retention: 15d
+    retentionSize: 8GB
+    # Select monitors and rules in every namespace: each team ships its own ServiceMonitor with its
+    # service (helm/rewind-service), not labelled for this release.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    scrapeConfigSelectorNilUsesHelmValues: false
+    nodeSelector:
+      kubernetes.io/arch: arm64
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        memory: 1536Mi
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: ${storage_class}
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 10Gi
+    additionalScrapeConfigs:
+      - job_name: kube-scheduler
+        scheme: https
+        metrics_path: /apis/metrics.eks.amazonaws.com/v1/ksh/container/metrics
+        static_configs:
+          - targets: ["kubernetes.default.svc:443"]
+        authorization:
+          credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      - job_name: kube-controller-manager
+        scheme: https
+        metrics_path: /apis/metrics.eks.amazonaws.com/v1/kcm/container/metrics
+        static_configs:
+          - targets: ["kubernetes.default.svc:443"]
+        authorization:
+          credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+
+alertmanager:
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  serviceAccount:
+    name: ${alertmanager_service_account}
+    annotations:
+      eks.amazonaws.com/role-arn: ${alertmanager_role_arn}
+  alertmanagerSpec:
+    replicas: 2
+    podAntiAffinity: hard
+    podAntiAffinityTopologyKey: topology.kubernetes.io/zone
+    nodeSelector:
+      kubernetes.io/arch: arm64
+    resources:
+      requests:
+        cpu: 10m
+        memory: 48Mi
+      limits:
+        memory: 128Mi
+  # Only critical alerts leave the cluster, to the page topic. Warnings (overcommit, CPU throttling)
+  # stay in Alertmanager and Grafana: CloudWatch alarms already cover customer-facing symptoms
+  # (docs/DESIGN.md §10.8), and these would fire all day on a small cluster.
+  config:
+    global:
+      resolve_timeout: 5m
+    inhibit_rules:
+      - source_matchers: ['severity = critical']
+        target_matchers: ['severity =~ warning|info']
+        equal: ['namespace', 'alertname']
+      - source_matchers: ['severity = warning']
+        target_matchers: ['severity = info']
+        equal: ['namespace', 'alertname']
+      - source_matchers: ['alertname = InfoInhibitor']
+        target_matchers: ['severity = info']
+        equal: ['namespace']
+      - target_matchers: ['alertname = InfoInhibitor']
+    route:
+      receiver: "null"
+      group_by: ['namespace', 'alertname']
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 12h
+      routes:
+        - receiver: "null"
+          matchers: ['alertname = "Watchdog"']
+        - receiver: page
+          matchers: ['severity = "critical"']
+    receivers:
+      - name: "null"
+      - name: page
+        sns_configs:
+          - topic_arn: ${page_topic_arn}
+            send_resolved: true
+            sigv4:
+              region: ${region}
+            # SNS email subjects are capped at 100 characters.
+            subject: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }} ({{ .CommonLabels.cluster }})'
+    templates:
+      - '/etc/alertmanager/config/*.tmpl'
+
+grafana:
+  # Stateless: dashboards and datasources come from ConfigMaps, so a restart loses nothing.
+  persistence:
+    enabled: false
+  # The chart generates a random admin password into its Secret on first install and keeps it on
+  # upgrade. Read it with kubectl (README). No anonymous access.
+  grafana.ini:
+    analytics:
+      check_for_updates: false
+      reporting_enabled: false
+    auth.anonymous:
+      enabled: false
+    users:
+      allow_sign_up: false
+  nodeSelector:
+    kubernetes.io/arch: arm64
+  resources:
+    requests:
+      cpu: 50m
+      memory: 160Mi
+    limits:
+      memory: 384Mi
+
+kube-state-metrics:
+  nodeSelector:
+    kubernetes.io/arch: arm64
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+# node-exporter uses the host network, so its port is on the node's address. kube-rbac-proxy
+# serves that port over HTTPS and admits only callers whose token may read the node-exporter
+# Service (Prometheus); node-exporter itself listens on 127.0.0.1 only.
+prometheus-node-exporter:
+  kubeRBACProxy:
+    enabled: true
+    resources:
+      requests:
+        cpu: 10m
+        memory: 20Mi
+      limits:
+        memory: 64Mi
+  prometheus:
+    monitor:
+      scheme: https
+      bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+      tlsConfig:
+        # kube-rbac-proxy serves a self-signed certificate it generates at start.
+        insecureSkipVerify: true
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      memory: 96Mi

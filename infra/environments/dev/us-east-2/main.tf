@@ -19,6 +19,10 @@ terraform {
       source  = "hashicorp/kubernetes"
       version = "~> 2.0"
     }
+    helm = {
+      source  = "hashicorp/helm"
+      version = "~> 3.0"
+    }
   }
 }
 
@@ -74,6 +78,8 @@ locals {
     delete-cleanup-reconcile = "media"
     frontend                 = "web"
     canary                   = "monitoring"
+    kube-prometheus-stack    = "monitoring"
+    alertmanager             = "monitoring"
   }
 
   # The 11 DynamoDB tables are Global Tables owned by the region-neutral infra/data stack. Their ARNs
@@ -344,7 +350,8 @@ module "irsa" {
   transcode_completions_queue_arn = module.regional_data.transcode_completions_queue_arn
   delete_cleanup_queue_arn        = module.regional_data.delete_cleanup_queue_arn
 
-  service_namespaces = local.service_namespaces
+  service_namespaces   = local.service_namespaces
+  alert_page_topic_arn = module.observability.page_topic_arn
 }
 
 module "observability" {
@@ -362,6 +369,7 @@ module "observability" {
   delete_cleanup_dlq_name    = "${local.name}-delete-cleanup-dlq.fifo"
   opensearch_domain_name     = "${local.name}-search"
   log_group_prefix           = "/aws/containerinsights/${local.name}/application"
+  monitoring_namespace       = local.service_namespaces["kube-prometheus-stack"]
 
   transcode_completions_eventbridge_dlq_name = "${local.name}-transcode-completions-eventbridge-dlq"
 
@@ -386,12 +394,36 @@ provider "kubernetes" {
   }
 }
 
+provider "helm" {
+  kubernetes = {
+    host                   = module.eks.cluster_endpoint
+    cluster_ca_certificate = base64decode(module.eks.cluster_ca_certificate)
+
+    exec = {
+      api_version = "client.authentication.k8s.io/v1beta1"
+      command     = "aws"
+      args        = ["eks", "get-token", "--cluster-name", module.eks.cluster_name, "--region", var.region, "--profile", var.aws_profile]
+    }
+  }
+}
+
 resource "kubernetes_namespace" "team" {
   for_each = toset(values(local.service_namespaces))
 
   metadata {
     name = each.key
   }
+}
+
+# Prometheus, Alertmanager and Grafana for this cluster (docs/DESIGN.md §10.16).
+module "monitoring" {
+  source = "../../../modules/monitoring"
+
+  cluster_name          = local.name
+  region                = var.region
+  namespace             = kubernetes_namespace.team[local.service_namespaces["kube-prometheus-stack"]].metadata[0].name
+  alertmanager_role_arn = module.irsa.role_arns["alertmanager"]
+  page_topic_arn        = module.observability.page_topic_arn
 }
 
 # Lets the read-only role inspect what AmazonEKSViewPolicy leaves out: RBAC objects, and
