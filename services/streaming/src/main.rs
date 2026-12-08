@@ -96,6 +96,7 @@ async fn main() {
     let cdn_signer = load_cdn_signing().await.map(Arc::new);
 
     let state = AppState {
+        auth: shared::auth::AuthClient::from_env(),
         db,
         s3,
         bucket,

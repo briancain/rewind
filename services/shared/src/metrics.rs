@@ -1,8 +1,8 @@
-//! Prometheus metrics for every service: request duration per route, and message processing time
-//! for the SQS consumers.
+//! Prometheus metrics for every service: request duration per route, calls to other services, cache
+//! lookups, and message processing time for the SQS consumers.
 //!
 //! Names and labels follow the OpenTelemetry semantic conventions (`http.server.request.duration`,
-//! `messaging.process.duration`) as Prometheus spells them, so dashboards and alerts read the same
+//! `http.client.request.duration`, `messaging.process.duration`) as Prometheus spells them, so dashboards and alerts read the same
 //! across services. Labels are bounded on purpose: the route is the matched route template, never
 //! the raw path, and unknown methods collapse to `_OTHER`, so a scanner can't create series.
 //!
@@ -20,7 +20,7 @@ use axum::{
 };
 use prometheus_client::{
     encoding::{text::encode, EncodeLabelSet},
-    metrics::{family::Family, histogram::Histogram},
+    metrics::{counter::Counter, family::Family, histogram::Histogram},
     registry::{Registry, Unit},
 };
 
@@ -46,11 +46,29 @@ struct MessageLabels {
     error_type: String,
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct ClientLabels {
+    /// The called service's name (`identity`, `social`), not its URL, so the label stays bounded.
+    server_address: String,
+    http_request_method: String,
+    /// 0 when no response came back (timeout, refused connection); `error_type` says which.
+    http_response_status_code: u16,
+    error_type: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct CacheLabels {
+    operation: String,
+    result: String,
+}
+
 type DurationFamily<L> = Family<L, Histogram, fn() -> Histogram>;
 
 struct Metrics {
     registry: Registry,
     http: DurationFamily<HttpLabels>,
+    client: DurationFamily<ClientLabels>,
+    cache: Family<CacheLabels, Counter>,
     messages: DurationFamily<MessageLabels>,
 }
 
@@ -67,6 +85,19 @@ static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         Unit::Seconds,
         http.clone(),
     );
+    let client: DurationFamily<ClientLabels> = Family::new_with_constructor(duration_histogram);
+    registry.register_with_unit(
+        "http_client_request_duration",
+        "Duration of HTTP requests to other services",
+        Unit::Seconds,
+        client.clone(),
+    );
+    let cache = Family::<CacheLabels, Counter>::default();
+    registry.register(
+        "cache_requests",
+        "Cache operations by result (hit, miss, ok, error)",
+        cache.clone(),
+    );
     let messages: DurationFamily<MessageLabels> = Family::new_with_constructor(duration_histogram);
     registry.register_with_unit(
         "messaging_process_duration",
@@ -77,6 +108,8 @@ static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
     Metrics {
         registry,
         http,
+        client,
+        cache,
         messages,
     }
 });
@@ -107,6 +140,37 @@ pub fn record_http(method: &Method, route: Option<&str>, status: StatusCode, ela
             http_response_status_code: status.as_u16(),
         })
         .observe(elapsed.as_secs_f64());
+}
+
+/// Record one finished call to another service. `status` is `None` when no response came back, in
+/// which case `error_type` names why (`timeout`, `connect`, `other`).
+pub fn record_client(
+    server: &'static str,
+    method: &Method,
+    status: Option<StatusCode>,
+    error_type: Option<&'static str>,
+    elapsed: Duration,
+) {
+    METRICS
+        .client
+        .get_or_create(&ClientLabels {
+            server_address: server.to_string(),
+            http_request_method: method_label(method).to_string(),
+            http_response_status_code: status.map_or(0, |s| s.as_u16()),
+            error_type: error_type.unwrap_or_default().to_string(),
+        })
+        .observe(elapsed.as_secs_f64());
+}
+
+/// Count one cache operation (`get`, `set`, `del`) by its result (`hit`, `miss`, `ok`, `error`).
+pub fn record_cache(operation: &'static str, result: &'static str) {
+    METRICS
+        .cache
+        .get_or_create(&CacheLabels {
+            operation: operation.to_string(),
+            result: result.to_string(),
+        })
+        .inc();
 }
 
 /// Record one processed queue message. `queue` is the logical queue name (not its URL);
@@ -189,6 +253,36 @@ mod tests {
         );
         assert!(text.contains(r#"http_route="/videos/{id}/like""#), "{text}");
         assert!(text.contains(r#"le="0.05""#), "{text}");
+    }
+
+    #[test]
+    fn client_calls_without_a_response_record_status_zero() {
+        record_client(
+            "identity",
+            &Method::POST,
+            None,
+            Some("timeout"),
+            Duration::from_millis(300),
+        );
+        let text = render();
+        assert!(
+            text.contains("# TYPE http_client_request_duration_seconds histogram"),
+            "{text}"
+        );
+        assert!(
+            text.contains(r#"server_address="identity",http_request_method="POST",http_response_status_code="0",error_type="timeout""#),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn cache_operations_are_counted_by_result() {
+        record_cache("get", "hit");
+        let text = render();
+        assert!(
+            text.contains(r#"cache_requests_total{operation="get",result="hit"}"#),
+            "{text}"
+        );
     }
 
     #[test]

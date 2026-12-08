@@ -1,8 +1,4 @@
-use axum::{
-    routing::{get, post},
-    Router,
-};
-use identity::{handlers, state::AppState};
+use identity::{callers::CallerAuth, state::AppState};
 use shared::config::ServiceConfig;
 
 #[tokio::main]
@@ -59,22 +55,16 @@ async fn main() {
         ses,
         base_url,
         from_email,
+        cache: shared::cache::Cache::from_env(),
+        callers: CallerAuth::from_env(),
     };
 
-    let app = Router::new()
-        .route("/health", get(shared::health::health_check))
-        .route("/register", post(handlers::register))
-        .route("/verify", get(handlers::verify_email))
-        .route("/login", post(handlers::login))
-        .route("/logout", post(handlers::logout))
-        .route("/change-password", post(handlers::change_password))
-        .route("/me", get(handlers::me))
-        .route("/users", get(handlers::list_users))
-        .route("/users/{id}", get(handlers::get_user))
-        .with_state(state)
-        .layer(shared::cors::permissive());
+    // Open the DynamoDB and cache connections (and fetch AWS credentials) before taking traffic.
+    // Otherwise the first introspection on a new pod pays for all of it and can outlast its
+    // callers' timeout.
+    identity::warm_up(&state).await;
 
-    let app = shared::middleware::with_logging(app);
+    let app = shared::middleware::with_logging(identity::router(state));
 
     let listener = shared::server::listen(&config).await;
     axum::serve(listener, app).await.unwrap();
@@ -82,10 +72,8 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
-    use axum::{body::Body, http::Request};
+    use axum::{body::Body, http::Request, routing::get, Router};
     use tower::ServiceExt;
-
-    use super::*;
 
     #[tokio::test]
     async fn health_returns_200() {

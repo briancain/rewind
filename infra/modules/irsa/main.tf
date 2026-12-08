@@ -118,7 +118,6 @@ locals {
         Resource = [
           var.dynamodb_table_arns["videos"],
           "${var.dynamodb_table_arns["videos"]}/index/*",
-          var.dynamodb_table_arns["sessions"],
         ]
       }]
     })
@@ -137,12 +136,9 @@ locals {
           Resource = var.sqs_queue_arn
         },
         {
-          Effect = "Allow"
-          Action = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
-          Resource = [
-            var.dynamodb_table_arns["videos"],
-            var.dynamodb_table_arns["sessions"],
-          ]
+          Effect   = "Allow"
+          Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+          Resource = [var.dynamodb_table_arns["videos"]]
         },
       ]
     })
@@ -206,7 +202,7 @@ locals {
         {
           Effect   = "Allow"
           Action   = ["dynamodb:GetItem"]
-          Resource = [var.dynamodb_table_arns["videos"], var.dynamodb_table_arns["sessions"]]
+          Resource = [var.dynamodb_table_arns["videos"]]
         },
         # Read-only, and only the one secret: the service needs the signing key at startup and never
         # writes it. Replicated secrets are separate resources per region, so the wildcard suffix
@@ -233,7 +229,6 @@ locals {
             var.dynamodb_table_arns["comment_reactions"],
             var.dynamodb_table_arns["view_history"],
             "${var.dynamodb_table_arns["view_history"]}/index/*",
-            var.dynamodb_table_arns["sessions"],
           ]
         },
         {

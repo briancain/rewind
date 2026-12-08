@@ -16,6 +16,14 @@ aws-sdk-ses = { workspace = true }
 argon2 = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
+reqwest = { workspace = true }
+sha2 = { workspace = true }
+url = { workspace = true }
+
+[features]
+# `spawn_for_tests`, for other services' integration tests.
+test-support = []
 
 [dev-dependencies]
+redis = { workspace = true }
 tower = { workspace = true }

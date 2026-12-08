@@ -101,6 +101,10 @@ async fn setup() -> (Router, String) {
         aws_sdk_dynamodb::types::AttributeValue::S(token.clone()),
     );
     session.insert(
+        "ttl".to_string(),
+        aws_sdk_dynamodb::types::AttributeValue::N(session_expiry()),
+    );
+    session.insert(
         "user_id".to_string(),
         aws_sdk_dynamodb::types::AttributeValue::S("test-user".to_string()),
     );
@@ -137,6 +141,11 @@ async fn setup() -> (Router, String) {
         .await;
 
     let state = AppState {
+        auth: shared::auth::AuthClient::new(
+            &identity::spawn_for_tests(db.clone()).await,
+            None,
+            std::time::Duration::from_secs(2),
+        ),
         db,
         s3,
         sqs,
@@ -183,6 +192,10 @@ async fn session_for(user_id: &str) -> String {
     item.insert(
         "session_token".to_string(),
         AttributeValue::S(token.clone()),
+    );
+    item.insert(
+        "ttl".to_string(),
+        aws_sdk_dynamodb::types::AttributeValue::N(session_expiry()),
     );
     item.insert("user_id".to_string(), AttributeValue::S(user_id.into()));
     shared::dynamo::put_item(&test_db().await, &shared::tables::table("sessions"), item)
@@ -702,4 +715,13 @@ async fn complete_with_another_videos_key_is_rejected() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+/// A session expiry an hour from now, as the sessions table stores it (unix seconds).
+fn session_expiry() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    (now + 3600).to_string()
 }

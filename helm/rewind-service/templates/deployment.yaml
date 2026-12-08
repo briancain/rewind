@@ -61,6 +61,17 @@ spec:
             - name: {{ .name }}
               value: "{{ .value }}"
             {{- end }}
+            {{- range .Values.secretEnv }}
+            - name: {{ .name }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .secretName }}
+                  key: {{ .key }}
+            {{- end }}
+            {{- if .Values.identityToken.enabled }}
+            - name: IDENTITY_TOKEN_FILE
+              value: /var/run/secrets/rewind/identity/token
+            {{- end }}
           livenessProbe:
             httpGet:
               path: {{ .Values.health.path }}
@@ -75,4 +86,22 @@ spec:
             periodSeconds: {{ .Values.health.periodSeconds }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+          {{- if .Values.identityToken.enabled }}
+          volumeMounts:
+            - name: identity-token
+              mountPath: /var/run/secrets/rewind/identity
+              readOnly: true
+          {{- end }}
+      {{- if .Values.identityToken.enabled }}
+      volumes:
+        # A service account token only identity accepts (audience `identity`), which this service
+        # presents when it asks identity about a session. The kubelet rotates it before it expires.
+        - name: identity-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: identity
+                  expirationSeconds: {{ .Values.identityToken.expirationSeconds }}
+                  path: token
+      {{- end }}
 {{- end }}

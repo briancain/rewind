@@ -27,6 +27,11 @@ where
 }
 
 async fn setup() -> (Router, String) {
+    setup_with_social(None).await
+}
+
+/// `social`: the stats service to call; `None` starts a stand-in that reports 5 views per video.
+async fn setup_with_social(social: Option<String>) -> (Router, String) {
     std::env::set_var("DYNAMODB_ENDPOINT", "http://localhost:8000");
     std::env::set_var("AWS_ACCESS_KEY_ID", "test");
     std::env::set_var("AWS_SECRET_ACCESS_KEY", "test");
@@ -190,6 +195,10 @@ async fn setup() -> (Router, String) {
         aws_sdk_dynamodb::types::AttributeValue::S(token.clone()),
     );
     session.insert(
+        "ttl".to_string(),
+        aws_sdk_dynamodb::types::AttributeValue::N(session_expiry()),
+    );
+    session.insert(
         "user_id".to_string(),
         aws_sdk_dynamodb::types::AttributeValue::S(user_id.clone()),
     );
@@ -197,7 +206,21 @@ async fn setup() -> (Router, String) {
         .await
         .unwrap();
 
-    let state = AppState { db };
+    let identity_url = identity::spawn_for_tests(db.clone()).await;
+    let social_url = match social {
+        Some(url) => url,
+        None => fake_social().await,
+    };
+    let state = AppState {
+        feed: std::sync::Arc::new(video_catalog::feed::FeedService::new(
+            &identity_url,
+            Some(&social_url),
+            shared::cache::Cache::disabled(),
+            std::time::Duration::from_secs(2),
+        )),
+        auth: shared::auth::AuthClient::new(&identity_url, None, std::time::Duration::from_secs(2)),
+        db,
+    };
     let app = Router::new()
         .route("/videos", post(handlers::create_video))
         .route("/videos", get(handlers::list_videos))
@@ -327,7 +350,11 @@ async fn full_crud_flow() {
     })
     .await
     .expect("feed should contain the published video within timeout");
-    assert!(!feed_videos.is_empty());
+    let ours = feed_videos
+        .iter()
+        .find(|v| v["video_id"] == video_id)
+        .unwrap();
+    assert_eq!(ours["views"], 5, "views come from social");
 }
 
 #[tokio::test]
@@ -344,6 +371,10 @@ async fn owner_enforcement() {
     session.insert(
         "session_token".to_string(),
         aws_sdk_dynamodb::types::AttributeValue::S(other_token.clone()),
+    );
+    session.insert(
+        "ttl".to_string(),
+        aws_sdk_dynamodb::types::AttributeValue::N(session_expiry()),
     );
     session.insert(
         "user_id".to_string(),
@@ -663,6 +694,10 @@ async fn unlisted_is_listed_only_to_the_owner() {
         aws_sdk_dynamodb::types::AttributeValue::S(other_token.clone()),
     );
     session.insert(
+        "ttl".to_string(),
+        aws_sdk_dynamodb::types::AttributeValue::N(session_expiry()),
+    );
+    session.insert(
         "user_id".to_string(),
         aws_sdk_dynamodb::types::AttributeValue::S(format!("other-{}", uuid::Uuid::new_v4())),
     );
@@ -725,4 +760,153 @@ async fn create_video_rejects_empty_title() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+/// A session expiry an hour from now, as the sessions table stores it (unix seconds).
+fn session_expiry() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    (now + 3600).to_string()
+}
+
+/// A stand-in for social's `GET /stats?ids=`: every video has 5 views.
+async fn fake_social() -> String {
+    async fn stats(
+        axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+    ) -> axum::Json<Value> {
+        let stats: Vec<Value> = q
+            .get("ids")
+            .map(String::as_str)
+            .unwrap_or_default()
+            .split(',')
+            .map(|id| json!({"video_id": id, "likes": 0, "dislikes": 0, "views": 5, "comment_count": 0}))
+            .collect();
+        axum::Json(json!({ "stats": stats }))
+    }
+    let app = Router::new().route("/stats", get(stats));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+/// Create a video as the session's user and publish it. Returns its id.
+async fn publish_video(app: &Router, token: &str) -> String {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/videos")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(
+                    json!({"title": "Feed", "description": "", "genre": "tech"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let video_id = body_json(resp).await["video_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/videos/{video_id}/status"))
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(json!({"status": "published"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    video_id
+}
+
+#[tokio::test]
+async fn feed_is_served_degraded_when_social_is_down() {
+    let (app, token) = setup_with_social(Some("http://127.0.0.1:1".to_string())).await;
+    let video_id = publish_video(&app, &token).await;
+    let feed = poll_until(std::time::Duration::from_secs(5), || {
+        let app = app.clone();
+        let video_id = video_id.clone();
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .uri("/videos/feed")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::OK,
+                "a down dependency must not fail the feed"
+            );
+            let body = body_json(resp).await;
+            body["videos"]
+                .as_array()?
+                .iter()
+                .any(|v| v["video_id"] == video_id)
+                .then_some(body)
+        }
+    })
+    .await
+    .expect("feed should contain the published video");
+    assert_eq!(feed["degraded"], true);
+    let ours = feed["videos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["video_id"] == video_id)
+        .unwrap();
+    assert!(ours.get("views").is_none());
+}
+
+#[tokio::test]
+async fn authenticated_calls_fail_with_503_when_identity_is_down() {
+    let config = shared::config::ServiceConfig::from_env("video-catalog");
+    let db = shared::dynamo::create_client(&config).await;
+    let state = AppState {
+        feed: std::sync::Arc::new(video_catalog::feed::FeedService::new(
+            "http://127.0.0.1:1",
+            None,
+            shared::cache::Cache::disabled(),
+            std::time::Duration::from_millis(200),
+        )),
+        auth: shared::auth::AuthClient::new(
+            "http://127.0.0.1:1",
+            None,
+            std::time::Duration::from_millis(200),
+        ),
+        db,
+    };
+    let app = Router::new()
+        .route("/videos", post(handlers::create_video))
+        .with_state(state);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/videos")
+                .header("content-type", "application/json")
+                .header("authorization", "Bearer any")
+                .body(Body::from(
+                    json!({"title": "x", "description": "", "genre": "tech"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 }

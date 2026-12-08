@@ -1,5 +1,6 @@
 terraform {
-  required_version = ">= 1.5"
+  # 1.11+: write-only arguments keep the cache passwords out of state (modules/cache).
+  required_version = ">= 1.11"
 
   backend "s3" {
     bucket         = "rewind-terraform-state"
@@ -84,6 +85,7 @@ locals {
     canary                   = "monitoring"
     kube-prometheus-stack    = "monitoring"
     alertmanager             = "monitoring"
+    valkey                   = "cache"
   }
 }
 
@@ -379,6 +381,44 @@ module "monitoring" {
   namespace             = kubernetes_namespace.team[local.service_namespaces["kube-prometheus-stack"]].metadata[0].name
   alertmanager_role_arn = module.irsa.role_arns["alertmanager"]
   page_topic_arn        = module.observability.page_topic_arn
+}
+
+# Valkey for the apps that cache (docs/DESIGN.md §10.17). Each app gets its own user, limited to
+# its own key prefix.
+module "cache" {
+  source = "../../../modules/cache"
+
+  name          = local.name
+  namespace     = kubernetes_namespace.team[local.service_namespaces["valkey"]].metadata[0].name
+  storage_class = module.monitoring.storage_class
+  clients = {
+    identity = {
+      namespace  = kubernetes_namespace.team[local.service_namespaces["identity"]].metadata[0].name
+      key_prefix = "session:"
+    }
+    video-catalog = {
+      namespace  = kubernetes_namespace.team[local.service_namespaces["video-catalog"]].metadata[0].name
+      key_prefix = "feed:"
+    }
+  }
+}
+
+# Identity verifies the service account tokens other services present when they ask it about a
+# session (TokenReview). system:auth-delegator allows exactly that and nothing else.
+resource "kubernetes_cluster_role_binding_v1" "identity_token_review" {
+  metadata {
+    name = "identity-token-review"
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "ClusterRole"
+    name      = "system:auth-delegator"
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = "identity"
+    namespace = local.service_namespaces["identity"]
+  }
 }
 
 # Lets the read-only role inspect what AmazonEKSViewPolicy leaves out: RBAC objects, and

@@ -16,7 +16,7 @@ pub async fn like(
     headers: HeaderMap,
     Path(video_id): Path<String>,
 ) -> Result<Json<ReactionResponse>, AppError> {
-    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = state.auth.authenticate(&headers).await?;
     let added = repo::toggle_reaction(&state.db, &video_id, &user_id, "like").await?;
     Ok(Json(ReactionResponse {
         action: if added { "added" } else { "removed" }.into(),
@@ -28,7 +28,7 @@ pub async fn dislike(
     headers: HeaderMap,
     Path(video_id): Path<String>,
 ) -> Result<Json<ReactionResponse>, AppError> {
-    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = state.auth.authenticate(&headers).await?;
     let added = repo::toggle_reaction(&state.db, &video_id, &user_id, "dislike").await?;
     Ok(Json(ReactionResponse {
         action: if added { "added" } else { "removed" }.into(),
@@ -41,7 +41,7 @@ pub async fn add_comment(
     Path(video_id): Path<String>,
     Json(req): Json<AddCommentRequest>,
 ) -> Result<(StatusCode, Json<crate::models::Comment>), AppError> {
-    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = state.auth.authenticate(&headers).await?;
     let comment = repo::add_comment(&state.db, &video_id, &user_id, &req.text).await?;
     Ok((StatusCode::CREATED, Json(comment)))
 }
@@ -75,7 +75,7 @@ pub async fn like_comment(
     headers: HeaderMap,
     Path((video_id, comment_id)): Path<(String, String)>,
 ) -> Result<Json<ReactionResponse>, AppError> {
-    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = state.auth.authenticate(&headers).await?;
     let action =
         repo::toggle_comment_reaction(&state.db, &video_id, &comment_id, &user_id, "like").await?;
     Ok(Json(ReactionResponse { action }))
@@ -86,7 +86,7 @@ pub async fn dislike_comment(
     headers: HeaderMap,
     Path((video_id, comment_id)): Path<(String, String)>,
 ) -> Result<Json<ReactionResponse>, AppError> {
-    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = state.auth.authenticate(&headers).await?;
     let action =
         repo::toggle_comment_reaction(&state.db, &video_id, &comment_id, &user_id, "dislike")
             .await?;
@@ -98,7 +98,7 @@ pub async fn delete_comment(
     headers: HeaderMap,
     Path((video_id, comment_id)): Path<(String, String)>,
 ) -> Result<StatusCode, AppError> {
-    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = state.auth.authenticate(&headers).await?;
     repo::delete_comment(&state.db, &video_id, &comment_id, &user_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -108,7 +108,7 @@ pub async fn record_history(
     headers: HeaderMap,
     Path(video_id): Path<String>,
 ) -> Result<StatusCode, AppError> {
-    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = state.auth.authenticate(&headers).await?;
     repo::record_view_history(&state.db, &user_id, &video_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -117,7 +117,7 @@ pub async fn list_history(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<crate::models::HistoryResponse>, AppError> {
-    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = state.auth.authenticate(&headers).await?;
     let entries = repo::get_view_history(&state.db, &user_id).await?;
     Ok(Json(crate::models::HistoryResponse { entries }))
 }
@@ -127,7 +127,7 @@ pub async fn delete_history_entry(
     headers: HeaderMap,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<StatusCode, AppError> {
-    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = state.auth.authenticate(&headers).await?;
     let watched_at = params
         .get("watched_at")
         .ok_or_else(|| AppError::BadRequest("missing watched_at".to_string()))?;

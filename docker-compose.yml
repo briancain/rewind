@@ -21,7 +21,17 @@ services:
     environment:
       - discovery.type=single-node
       - DISABLE_SECURITY_PLUGIN=true
-      - OPENSEARCH_INITIAL_ADMIN_PASSWORD=Admin_1234
+
+  # Cache. The password is never in this file: compose reads VALKEY_PASSWORD from the gitignored
+  # .env next to it, where scripts/dev.sh writes a fresh one each run.
+  valkey:
+    image: valkey/valkey:9.2.1
+    ports:
+      - "127.0.0.1:6379:6379"
+    command:
+      - valkey-server
+      - --requirepass
+      - ${VALKEY_PASSWORD:?set VALKEY_PASSWORD (scripts/dev.sh generates one)}
 
   # --- Services ---
   identity:
@@ -40,8 +50,13 @@ services:
       - AWS_ACCESS_KEY_ID=test
       - AWS_SECRET_ACCESS_KEY=test
       - AWS_DEFAULT_REGION=us-west-2
+      - VALKEY_HOST=valkey
+      - VALKEY_PASSWORD=${VALKEY_PASSWORD:?set VALKEY_PASSWORD}
+      # Local only: no Kubernetes to verify callers with.
+      - INTROSPECT_ALLOW_UNAUTHENTICATED_CALLERS=1
     depends_on:
       - dynamodb-local
+      - valkey
 
   video-catalog:
     build:
@@ -58,6 +73,12 @@ services:
       - AWS_ACCESS_KEY_ID=test
       - AWS_SECRET_ACCESS_KEY=test
       - AWS_DEFAULT_REGION=us-west-2
+      - IDENTITY_URL=http://identity:3000
+      # No service account token outside a cluster; identity runs with its local opt-in.
+      - IDENTITY_TOKEN_FILE=
+      - SOCIAL_URL=http://social:3000
+      - VALKEY_HOST=valkey
+      - VALKEY_PASSWORD=${VALKEY_PASSWORD:?set VALKEY_PASSWORD}
     depends_on:
       - dynamodb-local
 
@@ -78,6 +99,9 @@ services:
       - AWS_ACCESS_KEY_ID=test
       - AWS_SECRET_ACCESS_KEY=test
       - AWS_DEFAULT_REGION=us-west-2
+      - IDENTITY_URL=http://identity:3000
+      # No service account token outside a cluster; identity runs with its local opt-in.
+      - IDENTITY_TOKEN_FILE=
     depends_on:
       - dynamodb-local
       - localstack
@@ -98,6 +122,9 @@ services:
       - AWS_ACCESS_KEY_ID=test
       - AWS_SECRET_ACCESS_KEY=test
       - AWS_DEFAULT_REGION=us-west-2
+      - IDENTITY_URL=http://identity:3000
+      # No service account token outside a cluster; identity runs with its local opt-in.
+      - IDENTITY_TOKEN_FILE=
     depends_on:
       - dynamodb-local
       - localstack
@@ -117,6 +144,9 @@ services:
       - AWS_ACCESS_KEY_ID=test
       - AWS_SECRET_ACCESS_KEY=test
       - AWS_DEFAULT_REGION=us-west-2
+      - IDENTITY_URL=http://identity:3000
+      # No service account token outside a cluster; identity runs with its local opt-in.
+      - IDENTITY_TOKEN_FILE=
     depends_on:
       - dynamodb-local
 

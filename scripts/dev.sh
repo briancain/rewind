@@ -43,7 +43,15 @@ wait_for_port() {
 # --- Step 1: Start containers ---
 echo -e "${WHITE}▶ Starting infrastructure containers...${NC}"
 cd "$ROOT"
+# A fresh cache password each run, in the gitignored .env that compose reads (finch compose doesn't
+# see this shell's environment). Other lines in .env are kept. Recreating the container makes
+# Valkey take the new password.
+VALKEY_PASSWORD=$(openssl rand -hex 24)
+touch "$ROOT/.env"
+(umask 077 && { grep -v '^VALKEY_PASSWORD=' "$ROOT/.env" || true; printf 'VALKEY_PASSWORD=%s\n' "$VALKEY_PASSWORD"; } > "$ROOT/.env.tmp")
+mv "$ROOT/.env.tmp" "$ROOT/.env"
 finch compose up -d dynamodb-local localstack opensearch > /dev/null 2>&1
+finch compose up -d --force-recreate valkey > /dev/null 2>&1
 echo -e "${GREEN}  ✓ Containers up${NC}"
 
 # --- Step 2: Wait for readiness ---
@@ -51,6 +59,9 @@ echo -e "${WHITE}▶ Waiting for infrastructure...${NC}"
 wait_for_port 8000 "DynamoDB" && echo -e "${GREEN}  ✓ DynamoDB ready${NC}"
 wait_for_port 4566 "LocalStack" && echo -e "${GREEN}  ✓ LocalStack ready${NC}"
 wait_for_port 9200 "OpenSearch" && echo -e "${GREEN}  ✓ OpenSearch ready${NC}"
+# Valkey speaks its own protocol, so check the port rather than an HTTP response.
+for i in $(seq 1 30); do (exec 3<>/dev/tcp/127.0.0.1/6379) 2>/dev/null && break; sleep 1; done
+echo -e "${GREEN}  ✓ Valkey ready${NC}"
 
 # --- Step 3: Create tables/buckets/queues ---
 echo -e "${WHITE}▶ Running local-setup...${NC}"
@@ -68,6 +79,10 @@ echo -e "${WHITE}▶ Starting backend services...${NC}"
 BIN="$ROOT/services/target/debug"
 AWS="AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_DEFAULT_REGION=us-west-2"
 DDB="DYNAMODB_ENDPOINT=http://localhost:8000"
+CACHE="VALKEY_HOST=127.0.0.1 VALKEY_PASSWORD=$VALKEY_PASSWORD"
+# Services check sessions with identity. Outside a cluster there is no service account token, so
+# they send none and identity runs with its local-only opt-in.
+CALLER="IDENTITY_URL=http://localhost:8080 IDENTITY_TOKEN_FILE="
 S3="S3_ENDPOINT=http://localhost:4566"
 SQS="SQS_ENDPOINT=http://localhost:4566"
 
@@ -79,15 +94,15 @@ PREFIX_SOCIAL=$(printf '\033[0;35m[social]\033[0m ')
 PREFIX_SEARCH=$(printf '\033[0;36m[search]\033[0m ')
 PREFIX_TRANSCODE=$(printf '\033[0;37m[transcode]\033[0m ')
 
-env PORT=8080 $DDB DISABLE_SES=1 $AWS "$BIN/identity" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_IDENTITY" "$line"; done &
+env PORT=8080 $DDB $CACHE INTROSPECT_ALLOW_UNAUTHENTICATED_CALLERS=1 DISABLE_SES=1 $AWS "$BIN/identity" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_IDENTITY" "$line"; done &
 PIDS+=($!)
-env PORT=8081 $DDB $AWS "$BIN/video-catalog" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_CATALOG" "$line"; done &
+env PORT=8081 $DDB $CACHE $CALLER SOCIAL_URL=http://localhost:8084 $AWS "$BIN/video-catalog" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_CATALOG" "$line"; done &
 PIDS+=($!)
-env PORT=8082 $DDB $S3 $SQS $AWS "$BIN/upload" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_UPLOAD" "$line"; done &
+env PORT=8082 $DDB $S3 $SQS $CALLER $AWS "$BIN/upload" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_UPLOAD" "$line"; done &
 PIDS+=($!)
-env PORT=8083 $DDB $S3 $AWS "$BIN/streaming" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_STREAM" "$line"; done &
+env PORT=8083 $DDB $S3 $CALLER $AWS "$BIN/streaming" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_STREAM" "$line"; done &
 PIDS+=($!)
-env PORT=8084 $DDB $AWS "$BIN/social" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_SOCIAL" "$line"; done &
+env PORT=8084 $DDB $CALLER $AWS "$BIN/social" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_SOCIAL" "$line"; done &
 PIDS+=($!)
 env PORT=8085 OPENSEARCH_ENDPOINT=http://localhost:9200 "$BIN/search" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_SEARCH" "$line"; done &
 PIDS+=($!)

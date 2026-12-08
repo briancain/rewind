@@ -1,3 +1,4 @@
+pub mod feed;
 pub mod handlers;
 pub mod models;
 pub mod repo;

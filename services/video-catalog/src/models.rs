@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 // Re-exported here so existing `crate::models::{VideoStatus, Visibility}` references keep resolving.
 pub use shared::video::{VideoStatus, Visibility};
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct Video {
     pub video_id: String,
     pub channel_id: String,

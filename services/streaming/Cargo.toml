@@ -21,5 +21,6 @@ chrono = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+identity = { path = "../identity", features = ["test-support"] }
 rand = { workspace = true }
 tower = { workspace = true }

@@ -1,5 +1,5 @@
 import { serviceUrl } from "@/lib/api";
-import { UPSTREAMS, isServiceName } from "@/lib/upstreams";
+import { UPSTREAMS, isServiceName, upstreamPath } from "@/lib/upstreams";
 
 describe("api helper", () => {
   // The browser must only ever address this app's own origin: the platform is served from a single
@@ -38,6 +38,21 @@ describe("upstream allowlist", () => {
       expect(isServiceName(candidate)).toBe(false);
     }
   );
+
+  it.each([
+    [["internal", "introspect"]],
+    [["users", "..", "internal", "introspect"]],
+    [["."]],
+    [["..", ".."]],
+  ])("refuses to proxy %p", (segments) => {
+    expect(upstreamPath(segments)).toBeNull();
+  });
+
+  it("re-encodes the segments it proxies", () => {
+    expect(upstreamPath(["videos", "a b", "comments"])).toBe("videos/a%20b/comments");
+    expect(upstreamPath(["users", "internal"])).toBe("users/internal");
+    expect(upstreamPath([])).toBe("");
+  });
 
   it("defaults every upstream to a local port so dev and integration runs need no config", () => {
     for (const url of Object.values(UPSTREAMS)) {

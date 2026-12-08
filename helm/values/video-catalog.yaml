@@ -1,2 +1,12 @@
 container:
   port: 8081
+
+# Valkey password for this service's own cache user, written by Terraform (infra/modules/cache).
+secretEnv:
+  - name: VALKEY_PASSWORD
+    secretName: valkey-credentials
+    key: password
+
+# Present a service account token to identity when checking sessions.
+identityToken:
+  enabled: true

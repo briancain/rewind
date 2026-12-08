@@ -6,6 +6,28 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 async fn setup() -> axum::Router {
+    setup_with(
+        shared::cache::Cache::disabled(),
+        identity::callers::CallerAuth::AllowAny,
+    )
+    .await
+}
+
+/// The local test Valkey (`127.0.0.1:6379`, password from `VALKEY_PASSWORD` if set).
+fn test_cache_config() -> shared::cache::CacheConfig {
+    shared::cache::CacheConfig {
+        host: "127.0.0.1".to_string(),
+        port: 6379,
+        username: None,
+        password: std::env::var("VALKEY_PASSWORD").ok(),
+        timeout: std::time::Duration::from_millis(500),
+    }
+}
+
+async fn setup_with(
+    cache: shared::cache::Cache,
+    callers: identity::callers::CallerAuth,
+) -> axum::Router {
     // Point at DynamoDB Local
     std::env::set_var("DYNAMODB_ENDPOINT", "http://localhost:8000");
     std::env::set_var("DISABLE_SES", "1");
@@ -208,26 +230,11 @@ async fn setup() -> axum::Router {
         ses: None,
         base_url: "http://localhost:3001".to_string(),
         from_email: "test@example.com".to_string(),
+        cache,
+        callers,
     };
 
-    axum::Router::new()
-        .route(
-            "/register",
-            axum::routing::post(identity::handlers::register),
-        )
-        .route(
-            "/verify",
-            axum::routing::get(identity::handlers::verify_email),
-        )
-        .route("/login", axum::routing::post(identity::handlers::login))
-        .route("/logout", axum::routing::post(identity::handlers::logout))
-        .route(
-            "/change-password",
-            axum::routing::post(identity::handlers::change_password),
-        )
-        .route("/me", axum::routing::get(identity::handlers::me))
-        .route("/users", axum::routing::get(identity::handlers::list_users))
-        .with_state(state)
+    identity::router(state)
 }
 
 async fn body_json(resp: axum::http::Response<Body>) -> Value {
@@ -972,4 +979,186 @@ async fn list_users_rejects_more_than_the_batch_limit() {
         .collect();
     let (status, _) = get_json(&app, &format!("/users?ids={}", ids.join(","))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+// --- introspection ---
+
+async fn introspect(app: &axum::Router, token: &str, caller: Option<&str>) -> (StatusCode, Value) {
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/internal/introspect")
+        .header("content-type", "application/x-www-form-urlencoded");
+    if let Some(c) = caller {
+        req = req.header("authorization", format!("Bearer {c}"));
+    }
+    let body = format!("token={}", url_encode(token));
+    let resp = app
+        .clone()
+        .oneshot(req.body(Body::from(body)).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+#[tokio::test]
+async fn introspect_answers_active_with_user_and_expiry() {
+    let app = setup().await;
+    let token = format!("tok-{}", uuid::Uuid::new_v4());
+    let exp = now() + 3600;
+    seed_session(&token, "user-42", exp).await;
+    let (status, body) = introspect(&app, &token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"active": true, "sub": "user-42", "exp": exp}));
+}
+
+#[tokio::test]
+async fn introspect_answers_inactive_for_unknown_expired_and_empty_tokens() {
+    let app = setup().await;
+    let expired = format!("tok-{}", uuid::Uuid::new_v4());
+    seed_session(&expired, "user-42", now() - 10).await;
+    for token in ["no-such-token", expired.as_str(), ""] {
+        let (status, body) = introspect(&app, token, None).await;
+        assert_eq!(status, StatusCode::OK, "{token}");
+        assert_eq!(body, json!({"active": false}), "{token}");
+    }
+}
+
+#[tokio::test]
+async fn introspect_refuses_callers_it_cannot_verify() {
+    let app = setup_with(
+        shared::cache::Cache::disabled(),
+        identity::callers::CallerAuth::DenyAll,
+    )
+    .await;
+    let token = format!("tok-{}", uuid::Uuid::new_v4());
+    seed_session(&token, "user-42", now() + 3600).await;
+    let (status, _) = introspect(&app, &token, Some("any-caller-token")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = introspect(&app, &token, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // No body and no content type: the caller check answers, not the body parser.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/internal/introspect")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// Needs the local test Valkey: proves answers are cached under a hashed key and that logout drops
+/// the entry in the same request.
+/// The same rights Terraform gives identity's cache user (infra/modules/cache), created in the test
+/// Valkey so the test fails if the code needs a command production doesn't allow.
+async fn restricted_cache_user() -> shared::cache::CacheConfig {
+    let admin = test_cache_config();
+    let mut info = redis::RedisConnectionInfo::default();
+    if let Some(p) = &admin.password {
+        info = info.set_password(p);
+    }
+    let addr = redis::ConnectionAddr::Tcp(admin.host.clone(), admin.port);
+    let conn_info = redis::IntoConnectionInfo::into_connection_info(addr)
+        .unwrap()
+        .set_redis_settings(info);
+    let client = redis::Client::open(conn_info).unwrap();
+    let mut conn = client.get_multiplexed_async_connection().await.unwrap();
+    let password = format!("pw-{}", uuid::Uuid::new_v4());
+    redis::cmd("ACL")
+        .arg("SETUSER")
+        .arg("identity-test")
+        .arg("reset")
+        .arg("on")
+        .arg(format!(">{password}"))
+        .arg("resetchannels")
+        .arg("~session:*")
+        .arg("-@all")
+        .arg("+get")
+        .arg("+set")
+        .arg("+del")
+        .arg("+unlink")
+        .arg("+ping")
+        .query_async::<()>(&mut conn)
+        .await
+        .unwrap();
+    shared::cache::CacheConfig {
+        username: Some("identity-test".to_string()),
+        password: Some(password),
+        ..admin
+    }
+}
+
+#[tokio::test]
+async fn introspection_is_cached_and_logout_evicts_it() {
+    let cache = shared::cache::Cache::connect(&restricted_cache_user().await);
+    let app = setup_with(cache.clone(), identity::callers::CallerAuth::AllowAny).await;
+    let token = format!("tok-{}", uuid::Uuid::new_v4());
+    seed_session(&token, "user-7", now() + 3600).await;
+    let key = identity::sessions::cache_key(&token);
+
+    let (_, body) = introspect(&app, &token, None).await;
+    assert_eq!(body["active"], json!(true));
+    // The answer is written in the background; give it a moment.
+    let mut cached = None;
+    for _ in 0..20 {
+        cached = cache.get(&key).await;
+        if cached.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let cached = cached.expect("answer cached in the test Valkey");
+    assert!(cached.contains("user-7"));
+    assert!(
+        !cached.contains(&token),
+        "the cache must not hold the token"
+    );
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/logout")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        cache.get(&key).await,
+        None,
+        "logout must drop the cached answer"
+    );
+    let (_, body) = introspect(&app, &token, None).await;
+    assert_eq!(body, json!({"active": false}));
 }

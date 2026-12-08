@@ -15,7 +15,7 @@ pub async fn create_video(
     headers: HeaderMap,
     Json(req): Json<CreateVideoRequest>,
 ) -> Result<(StatusCode, Json<Video>), AppError> {
-    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = state.auth.authenticate(&headers).await?;
 
     if req.title.trim().is_empty() {
         return Err(AppError::BadRequest("title is required".to_string()));
@@ -57,7 +57,7 @@ pub async fn list_videos(
 
     // Hide owner-only videos (private AND unlisted) from everyone but the channel owner. Unlisted is
     // link-only, so listing it here would make it discoverable by anyone browsing the channel.
-    let caller = shared::auth::authenticate(&state.db, &headers).await.ok();
+    let caller = state.auth.caller(&headers).await;
     videos.retain(|v| {
         v.visibility
             .is_listable_to(&v.channel_id, caller.as_deref())
@@ -66,9 +66,9 @@ pub async fn list_videos(
     Ok(Json(VideoList { videos }))
 }
 
-pub async fn feed(State(state): State<AppState>) -> Result<Json<VideoList>, AppError> {
-    let videos = repo::list_feed(&state.db).await?;
-    Ok(Json(VideoList { videos }))
+/// `GET /videos/feed`: public videos, newest first, each with its channel name and view count.
+pub async fn feed(State(state): State<AppState>) -> Result<Json<crate::feed::Feed>, AppError> {
+    Ok(Json(state.feed.feed(&state.db).await?))
 }
 
 pub async fn update_video(
@@ -77,7 +77,7 @@ pub async fn update_video(
     Path(video_id): Path<String>,
     Json(req): Json<UpdateVideoRequest>,
 ) -> Result<StatusCode, AppError> {
-    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = state.auth.authenticate(&headers).await?;
     let video = repo::get_video(&state.db, &video_id).await?;
 
     if video.channel_id != user_id {
@@ -108,7 +108,7 @@ pub async fn update_status(
     Path(video_id): Path<String>,
     Json(req): Json<UpdateStatusRequest>,
 ) -> Result<StatusCode, AppError> {
-    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = state.auth.authenticate(&headers).await?;
     let video = repo::get_video(&state.db, &video_id).await?;
 
     if video.channel_id != user_id {
@@ -157,7 +157,7 @@ pub async fn delete_video(
     headers: axum::http::HeaderMap,
     Path(video_id): Path<String>,
 ) -> Result<StatusCode, AppError> {
-    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = state.auth.authenticate(&headers).await?;
     let video = repo::get_video(&state.db, &video_id).await?;
     if video.channel_id != user_id {
         return Err(AppError::Forbidden("not your video".to_string()));

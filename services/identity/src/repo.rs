@@ -225,21 +225,48 @@ pub async fn delete_session(db: &Client, session_token: &str) -> Result<(), AppE
     Ok(())
 }
 
-pub async fn get_session_user_id(db: &Client, session_token: &str) -> Result<String, AppError> {
+/// A stored session. `expires_at` is the table's TTL attribute (unix seconds). DynamoDB deletes
+/// expired items lazily, so an item may still exist after it expires: callers must check.
+pub struct Session {
+    pub user_id: String,
+    pub expires_at: i64,
+}
+
+pub async fn get_session(db: &Client, session_token: &str) -> Result<Option<Session>, AppError> {
     let mut key = HashMap::new();
     key.insert(
         "session_token".to_string(),
         AttributeValue::S(session_token.to_string()),
     );
 
-    let item = shared::dynamo::get_item(db, &shared::tables::table("sessions"), key)
-        .await?
-        .ok_or_else(|| AppError::Unauthorized("invalid session".to_string()))?;
+    let Some(item) = shared::dynamo::get_item(db, &shared::tables::table("sessions"), key).await?
+    else {
+        return Ok(None);
+    };
 
-    item.get("user_id")
+    let user_id = item
+        .get("user_id")
         .and_then(|v| v.as_s().ok())
         .cloned()
-        .ok_or_else(|| AppError::Internal("bad session data".to_string()))
+        .ok_or_else(|| AppError::Internal("bad session data".to_string()))?;
+    let expires_at = item
+        .get("ttl")
+        .and_then(|v| v.as_n().ok())
+        .and_then(|n| n.parse::<i64>().ok())
+        .ok_or_else(|| AppError::Internal("bad session data".to_string()))?;
+    Ok(Some(Session {
+        user_id,
+        expires_at,
+    }))
+}
+
+/// The user a live session belongs to; 401 if the session is missing or expired.
+pub async fn get_session_user_id(db: &Client, session_token: &str) -> Result<String, AppError> {
+    match get_session(db, session_token).await? {
+        Some(s) if s.expires_at > chrono::Utc::now().timestamp() => Ok(s.user_id),
+        Some(_) => Err(AppError::Unauthorized("session expired".to_string())),
+        None => Err(AppError::Unauthorized("invalid session".to_string())),
+    }
 }
 
 // --- Password management ---
@@ -275,12 +302,12 @@ pub async fn update_password(db: &Client, user_id: &str, new_hash: &str) -> Resu
 }
 
 /// Delete all of a user's sessions except `keep_token` (used to log out other devices on password
-/// change). Uses the sessions `user-id-index` GSI. Returns how many sessions were deleted.
+/// change). Uses the sessions `user-id-index` GSI. Returns the deleted tokens.
 pub async fn delete_other_sessions(
     db: &Client,
     user_id: &str,
     keep_token: &str,
-) -> Result<u32, AppError> {
+) -> Result<Vec<String>, AppError> {
     let items = shared::dynamo::query_by_index(
         db,
         &shared::tables::table("sessions"),
@@ -290,7 +317,7 @@ pub async fn delete_other_sessions(
     )
     .await?;
 
-    let mut deleted = 0;
+    let mut deleted = Vec::new();
     for item in items {
         let Some(token) = item.get("session_token").and_then(|v| v.as_s().ok()) else {
             continue;
@@ -304,7 +331,7 @@ pub async fn delete_other_sessions(
             AttributeValue::S(token.clone()),
         );
         shared::dynamo::delete_item(db, &shared::tables::table("sessions"), key).await?;
-        deleted += 1;
+        deleted.push(token.clone());
     }
     Ok(deleted)
 }

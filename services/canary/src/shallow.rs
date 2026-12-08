@@ -119,7 +119,22 @@ pub async fn run(client: &RewindClient, cfg: &CanaryConfig) -> RunReport {
                     None,
                 )
                 .await?;
-            expect_client_error(batch.status, "identity /users (over the id limit)")
+            expect_client_error(batch.status, "identity /users (over the id limit)")?;
+
+            // Session introspection is for the other services only: a caller with no service
+            // credential must be refused.
+            let introspect = client
+                .post(
+                    &format!("{}/internal/introspect", client.endpoints.identity),
+                    None,
+                    None,
+                )
+                .await?;
+            expect_status(
+                introspect.status,
+                401,
+                "identity /internal/introspect (no caller credential)",
+            )
         }
         .await;
         report.record("input-validation", start.elapsed(), result);
@@ -180,6 +195,7 @@ async fn check_batch_reads(client: &RewindClient, feed: &Feed) -> Result<(), Str
     expect_status(resp.status, 200, "identity /users?ids=")?;
     let users: BatchUsers = resp.json()?;
     assert_batch_users(&channel_ids, &users.users, "identity /users?ids=")?;
+    assert_feed_enriched(feed, &users.users)?;
 
     let stats_url = format!(
         "{}/stats?ids={}",
@@ -191,6 +207,37 @@ async fn check_batch_reads(client: &RewindClient, feed: &Feed) -> Result<(), Str
     let stats: BatchStats = resp.json()?;
     let returned: Vec<String> = stats.stats.into_iter().map(|s| s.video_id).collect();
     assert_batch_stats(&video_ids, &returned, "social /stats?ids=")
+}
+
+/// The catalog calls identity and social for the feed: it must not be degraded, every video must
+/// carry a view count, and every channel identity knows must carry that name.
+fn assert_feed_enriched(feed: &Feed, users: &[serde_json::Value]) -> Result<(), String> {
+    if feed.degraded {
+        return Err(
+            "catalog /videos/feed: degraded (a lookup to identity or social failed)".into(),
+        );
+    }
+    let names: std::collections::HashMap<&str, &str> = users
+        .iter()
+        .filter_map(|u| Some((u["user_id"].as_str()?, u["display_name"].as_str()?)))
+        .collect();
+    for v in &feed.videos {
+        if v.views.is_none() {
+            return Err(format!(
+                "catalog /videos/feed: {} has no view count",
+                v.video_id
+            ));
+        }
+        if let Some(expected) = names.get(v.channel_id.as_str()) {
+            if v.channel_name.as_deref() != Some(*expected) {
+                return Err(format!(
+                    "catalog /videos/feed: {} channel name {:?}, identity says {expected:?}",
+                    v.video_id, v.channel_name
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Get a public video's stream URL anonymously, then fetch its playlist from the CDN with and

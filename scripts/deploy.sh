@@ -41,7 +41,7 @@ svc_url() { echo "http://$1.$(ns "$1").svc.cluster.local:3000"; }
 NAMESPACES=$(echo "$TF_OUT" | python3 -c "import sys,json; print(' '.join(sorted(set(json.load(sys.stdin)['service_namespaces']['value'].values()))))")
 # A missing entry would make ns print nothing and helm fall back to the default namespace, so check
 # every workload this script deploys before building anything.
-for w in "${SERVICES[@]}" transcode-reconcile delete-cleanup-reconcile frontend canary; do
+for w in "${SERVICES[@]}" transcode-reconcile delete-cleanup-reconcile frontend canary valkey; do
   if [ -z "$(ns "$w" 2>/dev/null)" ]; then
     echo "✗ service_namespaces in $TF_DIR has no namespace for $w." >&2
     exit 1
@@ -111,6 +111,19 @@ aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" --profile "$PROFI
 
 role_arn() { tf "['service_role_arns']['value']['$1']"; }
 
+# Calls between services. Every service but identity checks sessions with identity, which admits
+# only the service accounts listed here (namespace/name; each release's account is named after it).
+# The list is comma-separated, so its commas are escaped for helm's --set.
+# The cache is reached through the Valkey chart's HAProxy Service, which always points at the
+# current primary.
+IDENTITY_URL=$(svc_url identity)
+SOCIAL_URL=$(svc_url social)
+VALKEY_HOST="valkey-haproxy.$(ns valkey).svc.cluster.local"
+INTROSPECT_ALLOWED_CALLERS=""
+for caller in video-catalog social upload streaming; do
+  INTROSPECT_ALLOWED_CALLERS="${INTROSPECT_ALLOWED_CALLERS:+$INTROSPECT_ALLOWED_CALLERS,}$(ns "$caller")/$caller"
+done
+
 echo "▶ Deploying services via Helm..."
 for svc in "${SERVICES[@]}"; do
   REPO=$(tf "['ecr_repository_urls']['value']['$svc']")
@@ -131,11 +144,18 @@ for svc in "${SERVICES[@]}"; do
         --set "env[1].name=AWS_DEFAULT_REGION,env[1].value=${REGION}"
         --set "env[2].name=DISABLE_SES,env[2].value=1"
         --set "env[3].name=FROM_EMAIL,env[3].value=noreply@${DOMAIN}"
+        --set "env[4].name=VALKEY_HOST,env[4].value=${VALKEY_HOST}"
+        --set "env[5].name=VALKEY_USERNAME,env[5].value=identity"
+        --set "env[6].name=INTROSPECT_ALLOWED_CALLERS,env[6].value=${INTROSPECT_ALLOWED_CALLERS//,/\\,}"
       ) ;;
     video-catalog)
       SETS+=(
         --set "env[0].name=TABLE_PREFIX,env[0].value=${TABLE_PREFIX}"
         --set "env[1].name=AWS_DEFAULT_REGION,env[1].value=${REGION}"
+        --set "env[2].name=IDENTITY_URL,env[2].value=${IDENTITY_URL}"
+        --set "env[3].name=SOCIAL_URL,env[3].value=${SOCIAL_URL}"
+        --set "env[4].name=VALKEY_HOST,env[4].value=${VALKEY_HOST}"
+        --set "env[5].name=VALKEY_USERNAME,env[5].value=video-catalog"
       ) ;;
     upload)
       SETS+=(
@@ -143,6 +163,7 @@ for svc in "${SERVICES[@]}"; do
         --set "env[1].name=S3_BUCKET,env[1].value=${BUCKET_RAW}"
         --set "env[2].name=SQS_QUEUE_URL,env[2].value=${SQS_URL}"
         --set "env[3].name=AWS_DEFAULT_REGION,env[3].value=${REGION}"
+        --set "env[4].name=IDENTITY_URL,env[4].value=${IDENTITY_URL}"
       ) ;;
     transcode)
       SETS+=(
@@ -174,11 +195,13 @@ for svc in "${SERVICES[@]}"; do
         --set "env[2].name=AWS_DEFAULT_REGION,env[2].value=${REGION}"
         --set "env[3].name=CDN_SIGNING_SECRET_ID,env[3].value=${CDN_SIGNING_SECRET_ID}"
         --set "env[4].name=CDN_COOKIE_DOMAIN,env[4].value=${CDN_COOKIE_DOMAIN:-$DOMAIN}"
+        --set "env[5].name=IDENTITY_URL,env[5].value=${IDENTITY_URL}"
       ) ;;
     social)
       SETS+=(
         --set "env[0].name=TABLE_PREFIX,env[0].value=${TABLE_PREFIX}"
         --set "env[1].name=AWS_DEFAULT_REGION,env[1].value=${REGION}"
+        --set "env[2].name=IDENTITY_URL,env[2].value=${IDENTITY_URL}"
       ) ;;
     search)
       SETS+=(

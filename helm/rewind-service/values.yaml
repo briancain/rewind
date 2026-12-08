@@ -38,6 +38,17 @@ pdb:
 
 env: []
 
+# Environment variables read from Secrets in the release's namespace: [{name, secretName, key}].
+secretEnv: []
+
+# Mount a projected service account token for identity (audience `identity`) and point
+# IDENTITY_TOKEN_FILE at it. On for every service that checks sessions with identity. Needs
+# serviceAccount.roleArn, which gives the release its own service account; identity allows callers by
+# that account's name.
+identityToken:
+  enabled: false
+  expirationSeconds: 3600
+
 serviceAccount:
   roleArn: ""
 

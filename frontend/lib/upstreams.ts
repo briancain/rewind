@@ -34,3 +34,18 @@ export type ServiceName = keyof typeof UPSTREAMS;
 export function isServiceName(value: string): value is ServiceName {
   return Object.prototype.hasOwnProperty.call(UPSTREAMS, value);
 }
+
+/**
+ * The upstream path for the proxied segments, or `null` if the proxy must refuse it.
+ *
+ * Refused: `/internal/...`, which every service keeps for calls from other services (identity's
+ * session introspection) and which the browser has no business reaching; and `.` or `..`
+ * segments, which `fetch` would resolve and could use to climb into `/internal` from another path.
+ * Each segment is re-encoded, because Next hands them over decoded and a raw one could alter the
+ * upstream path.
+ */
+export function upstreamPath(segments: readonly string[]): string | null {
+  if (segments.some((s) => s === "." || s === "..")) return null;
+  if (segments[0] === "internal") return null;
+  return segments.map(encodeURIComponent).join("/");
+}

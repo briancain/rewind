@@ -124,6 +124,11 @@ async fn setup() -> Router {
         .unwrap();
 
     let state = streaming::state::AppState {
+        auth: shared::auth::AuthClient::new(
+            &identity::spawn_for_tests(db.clone()).await,
+            None,
+            std::time::Duration::from_secs(2),
+        ),
         db,
         s3,
         bucket: "rewind-videos".into(),

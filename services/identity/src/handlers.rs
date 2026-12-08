@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use crate::models::*;
 use crate::password;
 use crate::repo;
+use crate::sessions;
 use crate::state::AppState;
 use crate::validate;
 
@@ -94,6 +95,9 @@ pub async fn logout(
 ) -> Result<StatusCode, AppError> {
     let token = shared::auth::extract_token(&headers)?;
     repo::delete_session(&state.db, &token).await?;
+    // In the same request, so other services stop accepting the token now rather than when the
+    // cached answer expires (RFC 7009 §2.1).
+    sessions::forget(&state.cache, &[token]).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -106,7 +110,7 @@ pub async fn change_password(
 ) -> Result<StatusCode, AppError> {
     // Authenticate, capturing the current session token so we can keep it alive.
     let token = shared::auth::extract_token(&headers)?;
-    let user_id = shared::auth::get_session_user_id(&state.db, &token).await?;
+    let user_id = repo::get_session_user_id(&state.db, &token).await?;
 
     validate::password(&req.new_password)?;
 
@@ -122,7 +126,8 @@ pub async fn change_password(
 
     // Log out other devices; keep the caller's current session.
     let invalidated = repo::delete_other_sessions(&state.db, &user_id, &token).await?;
-    tracing::info!(user_id = %user_id, invalidated_sessions = invalidated, "password changed");
+    sessions::forget(&state.cache, &invalidated).await;
+    tracing::info!(user_id = %user_id, invalidated_sessions = invalidated.len(), "password changed");
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -131,28 +136,36 @@ pub async fn me(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
 ) -> Result<Json<UserProfile>, AppError> {
-    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let token = shared::auth::extract_token(&headers)?;
+    let user_id = repo::get_session_user_id(&state.db, &token).await?;
     let profile = repo::get_user_by_id(&state.db, &user_id).await?;
     Ok(Json(profile))
 }
 
-// --- Auth helpers ---
+// --- Introspection (for the other services) ---
 
-fn extract_token(headers: &axum::http::HeaderMap) -> Result<String, AppError> {
-    headers
+/// `POST /internal/introspect`, after RFC 7662: is this session token valid, and whose is it?
+/// The caller must present its own credential (see `callers`); a bad caller gets 401, while a bad
+/// *token* gets `200 {"active": false}` with no reason, so the endpoint can't be used to learn why
+/// a stolen token stopped working.
+pub async fn introspect(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Json<sessions::Introspection>, AppError> {
+    // The caller is checked before the body is parsed, so an unknown caller always gets 401.
+    let bearer = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(|s| s.to_string())
-        .ok_or_else(|| AppError::Unauthorized("missing token".to_string()))
-}
-
-pub async fn get_authenticated_user(
-    state: &AppState,
-    headers: &axum::http::HeaderMap,
-) -> Result<String, AppError> {
-    let token = extract_token(headers)?;
-    repo::get_session_user_id(&state.db, &token).await
+        .and_then(|v| v.strip_prefix("Bearer "));
+    state.callers.verify(bearer).await?;
+    let token = url::form_urlencoded::parse(&body)
+        .find(|(k, _)| k == "token")
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default();
+    Ok(Json(
+        sessions::introspect(&state.db, &state.cache, &token).await?,
+    ))
 }
 
 // --- Email ---
@@ -223,31 +236,4 @@ pub async fn list_users(
     let ids = shared::validate::id_list("ids", raw, shared::validate::MAX_BATCH_IDS)?;
     let users = repo::get_public_users(&state.db, &ids).await?;
     Ok(Json(PublicUserList { users }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extract_token_valid() {
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert("authorization", "Bearer mytoken".parse().unwrap());
-        assert_eq!(extract_token(&headers).unwrap(), "mytoken");
-    }
-
-    #[test]
-    fn extract_token_missing() {
-        let headers = axum::http::HeaderMap::new();
-        let err = extract_token(&headers).unwrap_err();
-        assert!(matches!(err, AppError::Unauthorized(_)));
-    }
-
-    #[test]
-    fn extract_token_wrong_scheme() {
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert("authorization", "Basic abc".parse().unwrap());
-        let err = extract_token(&headers).unwrap_err();
-        assert!(matches!(err, AppError::Unauthorized(_)));
-    }
 }

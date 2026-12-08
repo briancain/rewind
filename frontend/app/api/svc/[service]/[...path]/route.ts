@@ -11,7 +11,7 @@
 // the caller's bearer token, which is forwarded unchanged.
 
 import { NextRequest } from "next/server";
-import { UPSTREAMS, isServiceName } from "@/lib/upstreams";
+import { UPSTREAMS, isServiceName, upstreamPath } from "@/lib/upstreams";
 import { proxyRouteLabel, recordRequest } from "@/lib/metrics";
 
 // Never cache or statically evaluate a proxied API response.
@@ -62,9 +62,10 @@ async function proxy(req: NextRequest, ctx: ProxyContext): Promise<Response> {
     return Response.json({ error: "unknown service" }, { status: 404 });
   }
 
-  // Re-encode each segment: Next hands them over decoded, and passing them through raw would let a
-  // crafted segment alter the upstream path.
-  const suffix = (path ?? []).map(encodeURIComponent).join("/");
+  const suffix = upstreamPath(path ?? []);
+  if (suffix === null) {
+    return Response.json({ error: "not found" }, { status: 404 });
+  }
   const target = `${UPSTREAMS[service]}/${suffix}${req.nextUrl.search}`;
 
   const headers = new Headers();

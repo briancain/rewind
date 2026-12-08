@@ -11,7 +11,10 @@ async fn main() {
     shared::tracing_setup::init(&config.service_name);
 
     let db = shared::dynamo::create_client(&config).await;
-    let state = AppState { db };
+    let state = AppState {
+        auth: shared::auth::AuthClient::from_env(),
+        db,
+    };
 
     let app = Router::new()
         .route("/health", get(health_check))

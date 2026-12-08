@@ -106,6 +106,11 @@ resource "helm_release" "kube_prometheus_stack" {
   wait    = true
 }
 
+output "storage_class" {
+  description = "Encrypted gp3 StorageClass for other stateful workloads in this cluster"
+  value       = kubernetes_storage_class_v1.gp3_encrypted.metadata[0].name
+}
+
 output "release_name" {
   value = helm_release.kube_prometheus_stack.name
 }

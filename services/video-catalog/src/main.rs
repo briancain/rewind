@@ -11,7 +11,12 @@ async fn main() {
     shared::tracing_setup::init(&config.service_name);
 
     let db = shared::dynamo::create_client(&config).await;
-    let state = AppState { db };
+    let cache = shared::cache::Cache::from_env();
+    let state = AppState {
+        feed: std::sync::Arc::new(video_catalog::feed::FeedService::from_env(cache)),
+        auth: shared::auth::AuthClient::from_env(),
+        db,
+    };
 
     let app = Router::new()
         .route("/health", get(shared::health::health_check))

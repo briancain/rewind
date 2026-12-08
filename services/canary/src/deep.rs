@@ -198,6 +198,14 @@ async fn run_ephemeral_auth(
     })
     .await;
 
+    // Another service accepts the session: social asks identity about the token.
+    let history_url = format!("{}/history", client.endpoints.social);
+    step(report, "session-accepted-by-social", async {
+        let resp = client.get(&history_url, Some(&me_token)).await?;
+        expect_status(resp.status, 200, "social /history")
+    })
+    .await;
+
     // Return the registration token (always valid) for logout, plus the user_id.
     Some((auth.user_id, login_token.unwrap_or(auth.token)))
 }
@@ -437,6 +445,14 @@ async fn cleanup_ephemeral(
         let url = format!("{}/logout", client.endpoints.identity);
         let resp = client.post(&url, Some(token), None).await?;
         expect_status(resp.status, 204, "identity logout")
+    })
+    .await;
+
+    // Logout drops identity's cached answer, so another service refuses the token right away.
+    step(report, "session-refused-after-logout", async {
+        let url = format!("{}/history", client.endpoints.social);
+        let resp = client.get(&url, Some(token)).await?;
+        expect_status(resp.status, 401, "social /history after logout")
     })
     .await;
 

@@ -17,18 +17,17 @@ jobs:
       localstack:
         image: localstack/localstack:4.4
         ports:
-          - 4566:4566
+          - 127.0.0.1:4566:4566
         env:
           SERVICES: s3,sqs
           GATEWAY_LISTEN: 0.0.0.0:4566
       opensearch:
         image: opensearchproject/opensearch:2
         ports:
-          - 9200:9200
+          - 127.0.0.1:9200:9200
         env:
           discovery.type: single-node
           DISABLE_SECURITY_PLUGIN: "true"
-          OPENSEARCH_INITIAL_ADMIN_PASSWORD: Admin_1234
     steps:
       - uses: actions/checkout@v4
       # The Rust workspace (many AWS SDK crates + reqwest/rustls/aws-lc) plus the three
@@ -43,8 +42,16 @@ jobs:
           echo "After:"; df -h /
       - name: Start DynamoDB Local
         run: |
-          docker run -d --name dynamodb-local -p 8000:8000 amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb -inMemory
+          docker run -d --name dynamodb-local -p 127.0.0.1:8000:8000 amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb -inMemory
           sleep 2
+      # The identity cache test needs a Valkey; its password is made up per run, never stored.
+      - name: Start Valkey
+        run: |
+          VALKEY_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$VALKEY_PASSWORD"
+          echo "VALKEY_PASSWORD=$VALKEY_PASSWORD" >> "$GITHUB_ENV"
+          docker run -d --name valkey -p 127.0.0.1:6379:6379 valkey/valkey:9.2.1 \
+            valkey-server --requirepass "$VALKEY_PASSWORD"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1

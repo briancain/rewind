@@ -4,3 +4,9 @@ container:
 env:
   - name: DISABLE_SES
     value: "1"
+
+# Valkey password for this service's own cache user, written by Terraform (infra/modules/cache).
+secretEnv:
+  - name: VALKEY_PASSWORD
+    secretName: valkey-credentials
+    key: password

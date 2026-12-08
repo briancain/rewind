@@ -4,6 +4,8 @@ use aws_sdk_sqs::Client as SqsClient;
 
 #[derive(Clone)]
 pub struct AppState {
+    /// Checks bearer tokens with identity.
+    pub auth: shared::auth::AuthClient,
     pub db: DynamoClient,
     pub s3: S3Client,
     pub sqs: SqsClient,

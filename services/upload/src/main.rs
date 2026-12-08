@@ -19,6 +19,7 @@ async fn main() {
         .unwrap_or_else(|_| "http://localhost:4566/000000000000/transcode-jobs".to_string());
 
     let state = AppState {
+        auth: shared::auth::AuthClient::from_env(),
         db,
         s3,
         sqs,

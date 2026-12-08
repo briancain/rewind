@@ -85,7 +85,7 @@ pub async fn stream_url(
                 return Err(AppError::NotFound("video not found".to_string()));
             }
             if *visibility == Visibility::Private {
-                let caller = shared::auth::authenticate(&state.db, &headers).await.ok();
+                let caller = state.auth.caller(&headers).await;
                 if caller.as_ref() != Some(channel_id) {
                     return Err(AppError::Forbidden("this video is private".to_string()));
                 }
@@ -173,7 +173,7 @@ pub async fn thumbnail_url(
             return Err(AppError::NotFound("no thumbnail".to_string()));
         }
         if *visibility == Visibility::Private {
-            let caller = shared::auth::authenticate(&state.db, &headers).await.ok();
+            let caller = state.auth.caller(&headers).await;
             if caller.as_ref() != Some(channel_id) {
                 return Err(AppError::Forbidden("this video is private".to_string()));
             }

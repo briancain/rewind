@@ -23,6 +23,10 @@ pub enum AppError {
     Conflict(String),
     #[error("internal error: {0}")]
     Internal(String),
+    /// A service this request depends on didn't answer in time (503). Distinct from `Internal` so
+    /// a caller can tell "my dependency is down" from "I have a bug".
+    #[error("service unavailable: {0}")]
+    Unavailable(String),
 }
 
 impl AppError {
@@ -151,6 +155,10 @@ impl IntoResponse for AppError {
                 tracing::error!(error = %m, "internal server error");
                 (StatusCode::INTERNAL_SERVER_ERROR, m)
             }
+            AppError::Unavailable(m) => {
+                tracing::warn!(error = %m, "dependency unavailable");
+                (StatusCode::SERVICE_UNAVAILABLE, m)
+            }
         };
         (status, message).into_response()
     }
@@ -187,6 +195,10 @@ mod tests {
         assert_eq!(
             AppError::Internal("x".into()).into_response().status(),
             StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            AppError::Unavailable("x".into()).into_response().status(),
+            StatusCode::SERVICE_UNAVAILABLE
         );
     }
 

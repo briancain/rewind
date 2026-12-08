@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod aws;
+pub mod cache;
 pub mod config;
 pub mod cors;
 pub mod dynamo;

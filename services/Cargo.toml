@@ -44,3 +44,5 @@ uuid = { version = "1", features = ["v4"] }
 rand = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 prometheus-client = "0.26"
+redis = { version = "1.8.4", default-features = false, features = ["tokio-comp", "connection-manager", "acl"] }
+sha2 = "0.10"

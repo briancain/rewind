@@ -1,7 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
 import { svc } from "@/lib/api";
-import { fetchDisplayNames, fetchStats, type VideoStats } from "@/lib/batch";
 import { formatDuration, timeAgo } from "@/lib/format";
 import { Thumbnail } from "@/components/Thumbnail";
 import Link from "next/link";
@@ -13,6 +12,9 @@ interface Video {
   status: string;
   created_at: string;
   duration_seconds?: number;
+  /** Added by the catalog; absent when its lookup failed. */
+  channel_name?: string;
+  views?: number;
 }
 
 function VideoCard({ video, channelName, views }: { video: Video; channelName?: string; views?: number }) {
@@ -39,17 +41,11 @@ function VideoCard({ video, channelName, views }: { video: Video; channelName?: 
 
 export default function HomePage() {
   const [videos, setVideos] = useState<Video[]>([]);
-  const [names, setNames] = useState<Record<string, string>>({});
-  const [stats, setStats] = useState<Record<string, VideoStats>>({});
 
   useEffect(() => {
+    // The catalog's feed already carries each card's channel name and view count.
     svc<{ videos: Video[] }>("catalog", "/videos/feed")
-      .then((r) => {
-        setVideos(r.videos);
-        // One request each for every card's channel name and view count.
-        fetchDisplayNames(r.videos.map((v) => v.channel_id)).then(setNames).catch(() => {});
-        fetchStats(r.videos.map((v) => v.video_id)).then(setStats).catch(() => {});
-      })
+      .then((r) => setVideos(r.videos))
       .catch(() => {});
   }, []);
 
@@ -64,8 +60,8 @@ export default function HomePage() {
             <VideoCard
               key={v.video_id}
               video={v}
-              channelName={names[v.channel_id]}
-              views={stats[v.video_id]?.views}
+              channelName={v.channel_name}
+              views={v.views}
             />
           ))}
         </div>

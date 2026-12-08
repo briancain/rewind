@@ -28,11 +28,19 @@ pub struct VideoView {
     pub status: String,
     #[serde(default)]
     pub visibility: String,
+    /// Added by the catalog's feed; absent on other endpoints and when its lookup failed.
+    #[serde(default)]
+    pub channel_name: Option<String>,
+    #[serde(default)]
+    pub views: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct Feed {
     pub videos: Vec<VideoView>,
+    /// True when the catalog served the feed without names or view counts.
+    #[serde(default)]
+    pub degraded: bool,
 }
 
 #[derive(Debug, Deserialize)]

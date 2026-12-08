@@ -1,2 +1,6 @@
 container:
   port: 8084
+
+# Present a service account token to identity when checking sessions.
+identityToken:
+  enabled: true

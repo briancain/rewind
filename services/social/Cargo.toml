@@ -16,5 +16,6 @@ uuid = { workspace = true }
 chrono = { workspace = true }
 
 [dev-dependencies]
+identity = { path = "../identity", features = ["test-support"] }
 tower = { workspace = true }
 urlencoding = "2"

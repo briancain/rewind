@@ -19,7 +19,7 @@ pub async fn initiate(
     headers: HeaderMap,
     Json(req): Json<InitiateRequest>,
 ) -> Result<(StatusCode, Json<InitiateResponse>), AppError> {
-    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = state.auth.authenticate(&headers).await?;
 
     if req.filename.trim().is_empty() {
         return Err(AppError::BadRequest("filename is required".to_string()));
@@ -61,7 +61,7 @@ pub async fn complete(
     headers: HeaderMap,
     Json(req): Json<CompleteRequest>,
 ) -> Result<Json<CompleteResponse>, AppError> {
-    let user_id = shared::auth::authenticate(&state.db, &headers).await?;
+    let user_id = state.auth.authenticate(&headers).await?;
 
     if req.upload_id.trim().is_empty() {
         return Err(AppError::BadRequest("upload_id is required".to_string()));
