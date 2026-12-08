@@ -101,7 +101,13 @@ for svc in "${SERVICES[@]}"; do
 done
 
 echo "▶ Updating kubeconfig..."
-aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" --profile "$PROFILE" 2>/dev/null
+# This run's own kubeconfig, used by every helm and kubectl call below. The shared ~/.kube/config has
+# one current context, so another script switching it to the other region mid-deploy would make this
+# deploy install its settings into the wrong cluster.
+KUBECONFIG=$(mktemp -t rewind-kubeconfig.XXXXXX)
+export KUBECONFIG
+trap 'rm -f "$KUBECONFIG"' EXIT
+aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" --profile "$PROFILE" --kubeconfig "$KUBECONFIG" 2>/dev/null
 
 role_arn() { tf "['service_role_arns']['value']['$1']"; }
 

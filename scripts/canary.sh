@@ -51,7 +51,12 @@ SOCIAL_URL=$(svc_url social)
 SEARCH_URL=$(svc_url search)
 
 echo "▶ Updating kubeconfig..."
-aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" --profile "$PROFILE" >/dev/null 2>&1
+# This run's own kubeconfig. The shared ~/.kube/config has one current context, so two scripts
+# running at once for different regions would send each other's commands to the wrong cluster.
+KUBECONFIG=$(mktemp -t rewind-kubeconfig.XXXXXX)
+export KUBECONFIG
+trap 'rm -f "$KUBECONFIG"' EXIT
+aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" --profile "$PROFILE" --kubeconfig "$KUBECONFIG" >/dev/null 2>&1
 
 # Resolve the deployed canary image from the CronJob so on-demand/setup Jobs match what's scheduled.
 canary_image() {

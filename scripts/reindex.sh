@@ -28,7 +28,12 @@ OPENSEARCH=$(tf "['opensearch_endpoint']['value']")
 NAMESPACE=$(tf "['service_namespaces']['value']['search']")
 
 echo "▶ Updating kubeconfig..."
-aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" --profile "$PROFILE" >/dev/null 2>&1
+# This run's own kubeconfig. The shared ~/.kube/config has one current context, so two scripts
+# running at once for different regions would send each other's commands to the wrong cluster.
+KUBECONFIG=$(mktemp -t rewind-kubeconfig.XXXXXX)
+export KUBECONFIG
+trap 'rm -f "$KUBECONFIG"' EXIT
+aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" --profile "$PROFILE" --kubeconfig "$KUBECONFIG" >/dev/null 2>&1
 
 # Use the exact image the running search Deployment uses, so the Job matches what's deployed.
 IMAGE=$(kubectl get deployment search -n "$NAMESPACE" \

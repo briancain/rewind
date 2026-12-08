@@ -27,7 +27,12 @@ echo ""
 # Point kubectl at THIS region's cluster before reading pods: both clusters share the name
 # "rewind-dev", so without this the pod health would reflect whatever context is currently selected
 # rather than $REGION (mismatching the AWS-side sections below). Mirrors deploy.sh.
-aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" --profile "$PROFILE" >/dev/null 2>&1 || true
+# This run's own kubeconfig. The shared ~/.kube/config has one current context, so two scripts
+# running at once for different regions would send each other's commands to the wrong cluster.
+KUBECONFIG=$(mktemp -t rewind-kubeconfig.XXXXXX)
+export KUBECONFIG
+trap 'rm -f "$KUBECONFIG"' EXIT
+aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" --profile "$PROFILE" --kubeconfig "$KUBECONFIG" >/dev/null 2>&1 || true
 # Workloads run in per-team namespaces, listed in the env root's service_namespaces output.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NAMESPACES=$(cd "$ROOT/infra/environments/dev/${REGION}" && terraform output -json service_namespaces 2>/dev/null \
