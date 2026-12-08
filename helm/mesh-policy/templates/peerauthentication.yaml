@@ -1,0 +1,9 @@
+# Mutual TLS for the whole mesh. In the root namespace and without a selector, this is the mesh
+# default (istio.io: PeerAuthentication reference).
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: default
+spec:
+  mtls:
+    mode: {{ .Values.mtlsMode }}

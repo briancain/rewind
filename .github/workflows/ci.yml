@@ -146,7 +146,23 @@ jobs:
         run: |
           helm lint helm/rewind-service
           helm lint helm/canary
+          helm lint helm/mesh-policy
+          helm lint helm/mesh-tag --set revision=ci
+          helm lint helm/cache-mesh
       - name: Render charts
         run: |
           helm template rewind-service helm/rewind-service > /dev/null
           helm template canary helm/canary > /dev/null
+          helm template mesh-policy helm/mesh-policy --set 'namespaces={a,b}' > /dev/null
+          helm template mesh-tag helm/mesh-tag --set revision=ci > /dev/null
+          helm template cache-mesh helm/cache-mesh --set 'clients={a/x}' > /dev/null
+      # The mesh objects render only with mesh.enabled, which deploy.sh sets from
+      # scripts/lib/mesh_values.py: render every service the way a deploy would.
+      - name: Render charts with the mesh
+        run: |
+          export TF_OUT='{"service_namespaces":{"value":{"identity":"accounts","video-catalog":"discovery","search":"discovery","social":"engagement","upload":"media","transcode":"media","streaming":"media","delete-cleanup":"media","frontend":"web","canary":"monitoring","kube-prometheus-stack":"monitoring"}},"public_subnet_cidrs":{"value":["10.0.1.0/24"]}}'
+          for svc in identity video-catalog upload transcode streaming social search delete-cleanup frontend; do
+            python3 scripts/lib/mesh_values.py "$svc" > "/tmp/mesh-$svc.json"
+            helm template "$svc" helm/rewind-service -f "helm/values/$svc.yaml" -f "/tmp/mesh-$svc.json" > /dev/null
+          done
+          helm template canary helm/canary --set mesh.revisionTag=ci > /dev/null

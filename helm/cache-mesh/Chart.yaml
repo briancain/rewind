@@ -1,0 +1,5 @@
+apiVersion: v2
+name: cache-mesh
+description: Istio policy and the mutual TLS metrics scrape for the Valkey release in the cache namespace
+type: application
+version: 0.1.1

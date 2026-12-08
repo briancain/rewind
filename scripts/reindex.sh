@@ -53,19 +53,21 @@ metadata:
   name: $JOB
   namespace: $NAMESPACE
   labels:
-    app: search
-    role: reindex
+    app: search-reindex
 spec:
   backoffLimit: 2
   ttlSecondsAfterFinished: 600
   template:
     metadata:
+      # Not app: search, which the search Service and its mesh policies select: the Job must not
+      # receive search traffic.
       labels:
-        app: search
-        role: reindex
+        app: search-reindex
     spec:
       serviceAccountName: search
       restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/arch: arm64
       containers:
         - name: reindex
           image: $IMAGE
@@ -87,7 +89,7 @@ else
 fi
 
 echo "▶ Logs:"
-kubectl logs -n "$NAMESPACE" "job/$JOB" || true
+kubectl logs -n "$NAMESPACE" "job/$JOB" -c reindex || true
 
 echo ""
 echo "  (Job $JOB auto-cleans after 10 minutes via ttlSecondsAfterFinished.)"

@@ -249,6 +249,18 @@ kubectl -n cache exec valkey-sentinel-0 -- sh -c \
 
 Locally, `scripts/dev.sh` starts Valkey on `127.0.0.1:6379` with a fresh password each run, written to the gitignored `.env`.
 
+### Service mesh (Istio)
+
+Pods in the app namespaces (`accounts`, `discovery`, `engagement`, `media`, `web`, `cache`) run an Istio sidecar (Istio 1.32, `infra/modules/mesh`). Calls between them use mutual TLS, and each service admits only the callers listed in `scripts/lib/mesh_values.py`; add a call there before a service starts making it, or the callee's sidecar answers 403 (`RBAC: access denied`). Pods elsewhere join with the label `istio.io/rev: prod-stable` (the canary does). While istiod is down, no pod can be created in those namespaces. To look inside:
+
+```bash
+kubectl -n istio-system get pods                      # istiod, istio-cni
+kubectl -n accounts get pods                          # each pod shows 2/2: the app and istio-proxy
+kubectl -n accounts logs deploy/identity -c istio-proxy   # access log of failed requests only
+```
+
+Grafana has Istio's mesh, service, workload and control plane dashboards next to the Rewind one.
+
 ## Continuous Integration
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on every push and PR:
@@ -256,7 +268,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push and PR:
 - **Rust** — `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --all` (against LocalStack / OpenSearch / DynamoDB Local / Valkey containers)
 - **Frontend** — lint, type-check, tests
 - **Terraform** — `fmt -check` + `validate`
-- **Helm** — `lint` + `template` (both charts)
+- **Helm** — `lint` + `template` (every chart, and each service rendered with its mesh values)
 
 No automated deploy (CD) yet — see [Deployment](#deployment).
 

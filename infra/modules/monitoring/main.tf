@@ -51,6 +51,12 @@ variable "page_topic_arn" {
   type        = string
 }
 
+variable "mesh_tag" {
+  description = "Istio revision tag Prometheus joins the mesh through, to get the certificates for mutual TLS scrapes and to scrape the mesh itself (docs/DESIGN.md §10.18). Empty: no mesh."
+  type        = string
+  default     = ""
+}
+
 # Auto Mode ships the EBS CSI driver but creates no StorageClass. WaitForFirstConsumer so each
 # volume is created in the zone its pod was scheduled to (Prometheus replicas are spread by zone).
 resource "kubernetes_storage_class_v1" "gp3_encrypted" {
@@ -84,6 +90,24 @@ resource "kubernetes_config_map_v1" "rewind_dashboard" {
   }
 }
 
+# Istio's own dashboards (mesh, service, workload, control plane), from the Istio release's
+# manifests/addons/dashboards. They pick the Prometheus data source through a variable.
+resource "kubernetes_config_map_v1" "istio_dashboards" {
+  for_each = var.mesh_tag == "" ? toset([]) : fileset("${path.module}/dashboards/istio", "*.json")
+
+  metadata {
+    name      = "istio-${replace(trimsuffix(trimsuffix(each.key, ".json"), ".gen"), "istio-", "")}"
+    namespace = var.namespace
+    labels = {
+      grafana_dashboard = "1"
+    }
+  }
+
+  data = {
+    (each.key) = file("${path.module}/dashboards/istio/${each.key}")
+  }
+}
+
 resource "helm_release" "kube_prometheus_stack" {
   name       = "kube-prometheus-stack"
   repository = "oci://ghcr.io/prometheus-community/charts"
@@ -98,6 +122,7 @@ resource "helm_release" "kube_prometheus_stack" {
     alertmanager_role_arn        = var.alertmanager_role_arn
     alertmanager_service_account = var.alertmanager_service_account
     storage_class                = kubernetes_storage_class_v1.gp3_encrypted.metadata[0].name
+    mesh_tag                     = var.mesh_tag
   })]
 
   # First install creates the CRDs and waits for two zone-spread Prometheus volumes, which can mean

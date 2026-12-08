@@ -1,0 +1,19 @@
+{{- /*
+An ALLOW policy with no rules matches no request, so once it exists a namespace denies everything
+that no other ALLOW policy admits (istio.io: Authorization policy, "allow-nothing"). One per
+namespace, so a team's namespace can be rolled out on its own. Kubelet probes are rewritten to
+the proxy's agent and aren't subject to these policies.
+*/ -}}
+{{- range .Values.namespaces }}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: allow-nothing
+  namespace: {{ . }}
+  {{- if $.Values.dryRun }}
+  annotations:
+    istio.io/dry-run: "true"
+  {{- end }}
+spec: {}
+{{- end }}

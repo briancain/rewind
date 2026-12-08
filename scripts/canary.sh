@@ -64,6 +64,13 @@ canary_image() {
     -o jsonpath='{.spec.jobTemplate.spec.template.spec.containers[0].image}' 2>/dev/null
 }
 
+# The Istio revision tag the scheduled canary pods join the mesh with (empty without the mesh), so
+# the setup Job's pod gets a sidecar too: the services accept only mutual TLS from known callers.
+canary_mesh_tag() {
+  kubectl get cronjob canary-deep -n "$NAMESPACE" \
+    -o jsonpath='{.spec.jobTemplate.spec.template.metadata.labels.istio\.io/rev}' 2>/dev/null
+}
+
 ensure_secret() {
   if kubectl get secret "$SECRET" -n "$NAMESPACE" >/dev/null 2>&1; then
     echo "  ✓ Secret $SECRET already exists (leaving as-is)"
@@ -90,6 +97,10 @@ run_setup_job() {
     exit 1
   fi
   job="canary-setup-$(date +%s)"
+  local mesh_label=""
+  local tag
+  tag="$(canary_mesh_tag)"
+  [ -n "$tag" ] && mesh_label="istio.io/rev: $tag"
   echo "▶ Launching setup Job $job (image: $image)..."
   kubectl apply -n "$NAMESPACE" -f - <<EOF
 apiVersion: batch/v1
@@ -108,6 +119,7 @@ spec:
       labels:
         app: canary
         role: setup
+        $mesh_label
     spec:
       serviceAccountName: canary
       restartPolicy: Never
@@ -148,7 +160,7 @@ EOF
   kubectl wait --for=condition=complete --timeout=180s "job/$job" -n "$NAMESPACE" 2>/dev/null \
     && echo "✓ Setup complete" \
     || echo "⚠️  Setup Job did not report complete (check logs)" >&2
-  echo "▶ Logs:"; kubectl logs -n "$NAMESPACE" "job/$job" || true
+  echo "▶ Logs:"; kubectl logs -n "$NAMESPACE" "job/$job" -c canary || true
 }
 
 trigger_run() {
@@ -160,7 +172,7 @@ trigger_run() {
   kubectl wait --for=condition=complete --timeout=300s "job/$job" -n "$NAMESPACE" 2>/dev/null \
     && echo "✓ $tier run PASSED" \
     || echo "⚠️  $tier run did not complete successfully (check logs below)" >&2
-  echo "▶ Logs:"; kubectl logs -n "$NAMESPACE" "job/$job" || true
+  echo "▶ Logs:"; kubectl logs -n "$NAMESPACE" "job/$job" -c canary || true
 }
 
 set_suspend() {

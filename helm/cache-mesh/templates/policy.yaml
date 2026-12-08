@@ -1,0 +1,81 @@
+{{- define "cache-mesh.principals" }}
+{{- range . }}
+{{- $parts := splitList "/" . }}
+{{- if ne (len $parts) 2 }}{{ fail (printf "%q must be namespace/serviceaccount" .) }}{{ end }}
+- {{ printf "cluster.local/ns/%s/sa/%s" (index $parts 0) (index $parts 1) | quote }}
+{{- end }}
+{{- end }}
+{{- $ns := .Release.Namespace }}
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: default
+spec:
+  mtls:
+    mode: {{ .Values.mtlsMode }}
+---
+# Replication, Sentinel's checks and votes, HAProxy's health checks and the data pods' startup
+# query to Sentinel all stay inside the release.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ .Values.release }}-internal
+  {{- if .Values.dryRun }}
+  annotations:
+    istio.io/dry-run: "true"
+  {{- end }}
+spec:
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              {{- include "cache-mesh.principals" (list (printf "%s/%s" $ns .Values.serviceAccount)) | trim | nindent 14 }}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ .Values.release }}-clients
+  {{- if .Values.dryRun }}
+  annotations:
+    istio.io/dry-run: "true"
+  {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Values.release }}
+      app.kubernetes.io/component: haproxy
+  action: ALLOW
+  rules:
+    {{- if .Values.clients }}
+    - from:
+        - source:
+            principals:
+              {{- include "cache-mesh.principals" .Values.clients | trim | nindent 14 }}
+      to:
+        - operation:
+            ports: [{{ .Values.clientPort | quote }}]
+    {{- end }}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ .Values.release }}-metrics
+  {{- if .Values.dryRun }}
+  annotations:
+    istio.io/dry-run: "true"
+  {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Values.release }}
+      app.kubernetes.io/component: valkey
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              {{- include "cache-mesh.principals" .Values.metricsCallers | trim | nindent 14 }}
+      to:
+        - operation:
+            ports: [{{ .Values.metricsPort | quote }}]

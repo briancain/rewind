@@ -1,0 +1,92 @@
+{{- if and .Values.mesh.enabled (not .Values.cronjob.enabled) }}
+{{- $ns := .Release.Namespace }}
+# This workload's mutual TLS mode. A workload policy overrides the mesh-wide one, so a release
+# switches its ports and its ServiceMonitor (servicemonitor.yaml) to mutual TLS in one upgrade.
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app: {{ .Release.Name }}
+spec:
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}
+  mtls:
+    mode: {{ .Values.mesh.mtls }}
+  {{- with .Values.mesh.plaintextPorts }}
+  # Ports are container ports. The load balancer sits outside the mesh and sends plaintext.
+  portLevelMtls:
+    {{- range . }}
+    {{ . }}:
+      mode: PERMISSIVE
+    {{- end }}
+  {{- end }}
+---
+# Who may call this workload. ALLOW policies add up, and the namespace's allow-nothing policy
+# (helm/mesh-policy) denies the rest. Callers are named by workload identity (the service account
+# in their mutual TLS certificate), so these rules only hold for mutual TLS traffic.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app: {{ .Release.Name }}
+  {{- if .Values.mesh.dryRun }}
+  annotations:
+    istio.io/dry-run: "true"
+  {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}
+  action: ALLOW
+  rules:
+    {{- range .Values.mesh.callers }}
+    - from:
+        - source:
+            principals:
+              {{- range .sources }}
+              {{- $parts := splitList "/" . }}
+              {{- if ne (len $parts) 2 }}{{ fail (printf "mesh caller %q must be namespace/serviceaccount" .) }}{{ end }}
+              - {{ printf "cluster.local/ns/%s/sa/%s" (index $parts 0) (index $parts 1) | quote }}
+              {{- end }}
+      to:
+        - operation:
+            ports: [{{ $.Values.container.port | quote }}]
+            {{- with .methods }}
+            methods: {{ toJson . }}
+            {{- end }}
+            {{- with .paths }}
+            paths: {{ toJson . }}
+            {{- end }}
+            {{- with .notPaths }}
+            notPaths: {{ toJson . }}
+            {{- end }}
+    {{- end }}
+    {{- if and .Values.metrics.enabled .Values.mesh.metricsCallers }}
+    - from:
+        - source:
+            principals:
+              {{- range .Values.mesh.metricsCallers }}
+              {{- $parts := splitList "/" . }}
+              - {{ printf "cluster.local/ns/%s/sa/%s" (index $parts 0) (index $parts 1) | quote }}
+              {{- end }}
+      to:
+        - operation:
+            ports: [{{ .Values.metrics.port | quote }}]
+            methods: ["GET"]
+            paths: ["/metrics"]
+    {{- end }}
+    {{- if .Values.mesh.plaintextPorts }}
+    {{- if not .Values.mesh.plaintextSources }}{{ fail "mesh.plaintextPorts needs mesh.plaintextSources" }}{{ end }}
+    # Plaintext from the load balancer: it has no workload identity, so it is admitted by the
+    # packet's source address (ipBlocks), limited to the load balancer's subnets.
+    - from:
+        - source:
+            ipBlocks: {{ toJson .Values.mesh.plaintextSources }}
+      to:
+        - operation:
+            ports: {{ toJson (.Values.mesh.plaintextPorts | toStrings) }}
+    {{- end }}
+{{- end }}

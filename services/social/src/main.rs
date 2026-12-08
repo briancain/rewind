@@ -11,6 +11,7 @@ async fn main() {
     shared::tracing_setup::init(&config.service_name);
 
     let db = shared::dynamo::create_client(&config).await;
+    social::warm_up(&db).await;
     let state = AppState {
         auth: shared::auth::AuthClient::from_env(),
         db,

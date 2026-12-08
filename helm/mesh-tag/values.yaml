@@ -1,0 +1,4 @@
+# The tag namespaces and pods name in `istio.io/rev`, and the istiod revision it points at.
+# Moving the tag to a new revision is an upgrade of this release (infra/modules/mesh).
+tag: prod-stable
+revision: ""

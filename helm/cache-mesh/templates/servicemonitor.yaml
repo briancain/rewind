@@ -1,0 +1,26 @@
+# The exporter scrape, replacing the Valkey chart's ServiceMonitor (turned off in the cache module):
+# under STRICT it must use the certificates Prometheus's Istio sidecar writes.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Values.release }}-exporter
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Values.release }}
+      app.kubernetes.io/name: valkey
+      app.kubernetes.io/component: metrics
+  endpoints:
+    - port: metrics
+      interval: 30s
+      {{- if eq .Values.mtlsMode "STRICT" }}
+      scheme: https
+      # The chart's metrics port declares no protocol, so Istio guesses it and would pass HTTP/2
+      # (which Prometheus negotiates over TLS) to the exporter, which only speaks HTTP/1.1.
+      enableHttp2: false
+      tlsConfig:
+        caFile: /etc/prom-certs/root-cert.pem
+        certFile: /etc/prom-certs/cert-chain.pem
+        keyFile: /etc/prom-certs/key.pem
+        insecureSkipVerify: true
+      {{- end }}

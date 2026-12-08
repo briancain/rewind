@@ -90,3 +90,15 @@ variable "cdn_signing_secret_name" {
   type        = string
   default     = ""
 }
+
+variable "mesh_mtls_mode" {
+  description = "Mesh-wide and cache mutual TLS mode. PERMISSIVE only while workloads join the mesh."
+  type        = string
+  default     = "STRICT"
+}
+
+variable "mesh_authorization_dry_run" {
+  description = "Log, but don't enforce, the mesh's deny-by-default and cache policies (while a rollout is checked)."
+  type        = bool
+  default     = false
+}

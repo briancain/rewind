@@ -63,6 +63,16 @@ output "service_namespaces" {
   value       = local.service_namespaces
 }
 
+output "public_subnet_cidrs" {
+  description = "The load balancer's subnets: the only sources allowed plaintext to the frontend in the mesh"
+  value       = module.vpc.public_subnet_cidrs
+}
+
+output "mesh_tag" {
+  description = "Istio revision tag pods outside the meshed namespaces opt in with (istio.io/rev)"
+  value       = module.mesh.tag
+}
+
 output "domain" {
   value = local.domain
 }

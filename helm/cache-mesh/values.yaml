@@ -1,0 +1,23 @@
+# Installed by infra/modules/cache into the cache namespace, next to the Valkey release. The Valkey
+# chart has no Istio objects and its ServiceMonitor can't scrape over TLS, so they live here.
+
+release: valkey
+
+# PeerAuthentication mode for the namespace: PERMISSIVE while the pods join, STRICT after.
+mtlsMode: STRICT
+
+# Log, but don't enforce, the ALLOW policies.
+dryRun: false
+
+# Valkey, Sentinel and HAProxy all run as this service account (one per chart release), so the
+# policy can't tell them apart: any of them may reach any other.
+serviceAccount: valkey
+
+# Apps that use the cache (namespace/serviceaccount). They reach HAProxy's client port only.
+clients: []
+clientPort: 6379
+
+# Prometheus, which scrapes the exporter next to each data pod.
+metricsCallers:
+  - monitoring/kps-prometheus
+metricsPort: 9121

@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use crate::assertions::{
     assert_batch_stats, assert_batch_users, assert_cdn_cookies, assert_routed_in_region,
-    assert_search, cookie_header, distinct, expect_client_error, expect_status,
+    assert_search, cookie_header, distinct, expect_client_error, expect_status, expect_status_in,
 };
 use crate::client::RewindClient;
 use crate::config::CanaryConfig;
@@ -121,8 +121,9 @@ pub async fn run(client: &RewindClient, cfg: &CanaryConfig) -> RunReport {
                 .await?;
             expect_client_error(batch.status, "identity /users (over the id limit)")?;
 
-            // Session introspection is for the other services only: a caller with no service
-            // credential must be refused.
+            // Session introspection is for the other services only, and the canary isn't one of
+            // them: it must be refused. In the mesh, identity's sidecar refuses it (403, the canary
+            // isn't a listed caller); without the mesh, identity does (401, no caller credential).
             let introspect = client
                 .post(
                     &format!("{}/internal/introspect", client.endpoints.identity),
@@ -130,10 +131,10 @@ pub async fn run(client: &RewindClient, cfg: &CanaryConfig) -> RunReport {
                     None,
                 )
                 .await?;
-            expect_status(
+            expect_status_in(
                 introspect.status,
-                401,
-                "identity /internal/introspect (no caller credential)",
+                &[401, 403],
+                "identity /internal/introspect (not a listed caller)",
             )
         }
         .await;

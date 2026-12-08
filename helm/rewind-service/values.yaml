@@ -42,15 +42,60 @@ env: []
 secretEnv: []
 
 # Mount a projected service account token for identity (audience `identity`) and point
-# IDENTITY_TOKEN_FILE at it. On for every service that checks sessions with identity. Needs
-# serviceAccount.roleArn, which gives the release its own service account; identity allows callers by
-# that account's name.
+# IDENTITY_TOKEN_FILE at it. On for every service that checks sessions with identity, which allows
+# callers by the release's service account name.
 identityToken:
   enabled: false
   expirationSeconds: 3600
 
+# Every release runs as its own service account, named after the release, so the mesh can tell
+# callers apart (helm/rewind-service mesh policies name callers by namespace/service account).
+# roleArn, when set, adds the IRSA annotation.
 serviceAccount:
   roleArn: ""
+
+# Istio (docs/DESIGN.md §10.18). Off by default so the chart renders in clusters without the mesh
+# (and in CI's plain render). deploy.sh turns it on and fills the caller lists.
+mesh:
+  enabled: false
+  # This workload's PeerAuthentication mode. STRICT refuses plaintext; it also switches the
+  # ServiceMonitor to mutual TLS (Prometheus scrapes with the certificates its Istio sidecar
+  # writes), because Prometheus can't scrape a workload over TLS while it is PERMISSIVE.
+  mtls: STRICT
+  # Container ports that still accept plaintext, and the only source CIDRs allowed to use them
+  # (the frontend's app port, from the load balancer's subnets).
+  plaintextPorts: []
+  plaintextSources: []
+  # Log, but don't enforce, this workload's ALLOW policy.
+  dryRun: false
+  # Who may call the app port: rules of {sources: [namespace/serviceaccount], methods, paths,
+  # notPaths}. Empty methods or paths mean any. A request matching no rule is denied.
+  callers: []
+  # Who may scrape the metrics port.
+  metricsCallers:
+    - monitoring/kps-prometheus
+  # Read routes the mesh retries (one retry layer: the apps don't retry). Each:
+  # {name, method, path (exact, query string ignored), attempts, perTryTimeout, timeout}.
+  # Other routes keep Istio's default retry, which only fires when no request was sent.
+  retryRoutes: []
+  retryOn: connect-failure,gateway-error
+  # DestinationRule for callers of this service.
+  retryBudget:
+    percent: 20
+    minRetryConcurrency: 3
+  outlierDetection:
+    # Eject on failures the caller's proxy sees itself (connect failures, resets, timeouts), not on
+    # HTTP answers: a healthy replica answers 503 when one of its own dependencies is down, and
+    # ejecting it then would only shrink the pool.
+    splitExternalLocalOriginErrors: true
+    consecutiveLocalOriginFailures: 3
+    consecutiveGatewayErrors: 0
+    consecutive5xxErrors: 0
+    interval: 5s
+    baseEjectionTime: 15s
+    # With 2 replicas Envoy counts one ejection as 50% of hosts; Istio's default of 10% would never
+    # eject anything. 50 ejects at most one of two.
+    maxEjectionPercent: 50
 
 # When cronjob.enabled is true, this release renders a CronJob instead of a Deployment + Service
 # (used by the transcode-reconcile sweep). Default false: normal

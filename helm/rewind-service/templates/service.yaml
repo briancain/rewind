@@ -8,15 +8,20 @@ metadata:
 spec:
   type: {{ .Values.service.type }}
   ports:
+    # appProtocol tells Istio both ports are HTTP/1.1 instead of leaving it to guess per connection;
+    # a guessed port passes a caller's HTTP/2 (Prometheus negotiates it over TLS) straight to an app
+    # that may only speak HTTP/1.1, such as the frontend's metrics server.
     - name: http
       port: {{ .Values.service.port }}
       targetPort: http
       protocol: TCP
+      appProtocol: http
     {{- if .Values.metrics.enabled }}
     - name: metrics
       port: {{ .Values.metrics.port }}
       targetPort: metrics
       protocol: TCP
+      appProtocol: http
     {{- end }}
   selector:
     app: {{ .Release.Name }}

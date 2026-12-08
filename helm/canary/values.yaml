@@ -11,6 +11,10 @@ serviceAccount:
   name: canary
   roleArn: ""
 
+# Istio revision tag the canary pods join the mesh through (deploy.sh sets it). Empty: no sidecar.
+mesh:
+  revisionTag: ""
+
 # Kubernetes Secret holding the persistent owner/viewer credentials, with keys named exactly as the
 # canary's env vars: CANARY_OWNER_EMAIL / CANARY_OWNER_PASSWORD / CANARY_VIEWER_EMAIL /
 # CANARY_VIEWER_PASSWORD. Created out-of-band by `scripts/canary.sh setup` — never in git or

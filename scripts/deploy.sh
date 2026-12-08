@@ -48,6 +48,15 @@ for w in "${SERVICES[@]}" transcode-reconcile delete-cleanup-reconcile frontend 
   fi
 done
 
+# Istio (docs/DESIGN.md §10.18). The revision tag is empty in an env root without the mesh, and
+# then every release renders without its mesh objects. MESH_MTLS=PERMISSIVE and
+# MESH_AUTHZ_DRY_RUN=true are for a rollout only; the defaults are the finished state.
+MESH_TAG=$(echo "$TF_OUT" | python3 -c "import sys,json; print(json.load(sys.stdin).get('mesh_tag', {}).get('value', ''))")
+export MESH_MTLS="${MESH_MTLS:-STRICT}"
+export MESH_AUTHZ_DRY_RUN="${MESH_AUTHZ_DRY_RUN:-false}"
+export TF_OUT
+[ -n "$MESH_TAG" ] && echo "▶ Mesh: tag $MESH_TAG, mTLS $MESH_MTLS, authorization dry-run $MESH_AUTHZ_DRY_RUN"
+
 REGION=$(tf "['region']['value']")
 CLUSTER=$(tf "['cluster_name']['value']")
 SQS_URL=$(tf "['sqs_queue_url']['value']")
@@ -106,23 +115,30 @@ echo "▶ Updating kubeconfig..."
 # deploy install its settings into the wrong cluster.
 KUBECONFIG=$(mktemp -t rewind-kubeconfig.XXXXXX)
 export KUBECONFIG
-trap 'rm -f "$KUBECONFIG"' EXIT
+# Each release's generated mesh values (scripts/lib/mesh_values.py).
+MESH_DIR=$(mktemp -d -t rewind-mesh.XXXXXX)
+trap 'rm -f "$KUBECONFIG"; rm -rf "$MESH_DIR"' EXIT
 aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" --profile "$PROFILE" --kubeconfig "$KUBECONFIG" 2>/dev/null
 
 role_arn() { tf "['service_role_arns']['value']['$1']"; }
 
 # Calls between services. Every service but identity checks sessions with identity, which admits
-# only the service accounts listed here (namespace/name; each release's account is named after it).
-# The list is comma-separated, so its commas are escaped for helm's --set.
+# only the service accounts listed in scripts/lib/mesh_values.py (namespace/name; each release's
+# account is named after it), the same list the mesh's policy for identity uses. It is
+# comma-separated, so its commas are escaped for helm's --set.
 # The cache is reached through the Valkey chart's HAProxy Service, which always points at the
 # current primary.
 IDENTITY_URL=$(svc_url identity)
 SOCIAL_URL=$(svc_url social)
 VALKEY_HOST="valkey-haproxy.$(ns valkey).svc.cluster.local"
-INTROSPECT_ALLOWED_CALLERS=""
-for caller in video-catalog social upload streaming; do
-  INTROSPECT_ALLOWED_CALLERS="${INTROSPECT_ALLOWED_CALLERS:+$INTROSPECT_ALLOWED_CALLERS,}$(ns "$caller")/$caller"
-done
+INTROSPECT_ALLOWED_CALLERS=$(python3 "$ROOT/scripts/lib/mesh_values.py" --introspect-callers)
+
+# mesh_args <workload>: helm args adding the workload's mesh values, or nothing without the mesh.
+mesh_args() {
+  [ -z "$MESH_TAG" ] && return 0
+  python3 "$ROOT/scripts/lib/mesh_values.py" "$1" > "$MESH_DIR/$1.json"
+  echo "-f" "$MESH_DIR/$1.json"
+}
 
 echo "▶ Deploying services via Helm..."
 for svc in "${SERVICES[@]}"; do
@@ -234,8 +250,10 @@ for svc in "${SERVICES[@]}"; do
   esac
 
   echo "  → $svc"
+  # shellcheck disable=SC2046 # mesh_args prints either nothing or "-f <file>" (no spaces in the path)
   helm upgrade --install "$svc" "$ROOT/helm/rewind-service" \
     -f "$ROOT/helm/values/${svc}.yaml" \
+    $(mesh_args "$svc") \
     --namespace "$(ns "$svc")" \
     "${SETS[@]}" \
     --wait --timeout 300s
@@ -297,8 +315,10 @@ echo "  → frontend"
 # hostnames: the browser calls the frontend's own origin and `app/api/svc` forwards from here. That
 # keeps service traffic inside the VPC, means one authenticated host instead of one per service, and
 # keeps these addresses out of the client bundle.
+# shellcheck disable=SC2046 # as above
 helm upgrade --install frontend "$ROOT/helm/rewind-service" \
   -f "$ROOT/helm/values/frontend.yaml" \
+  $(mesh_args frontend) \
   --namespace "$(ns frontend)" \
   --set image.repository="$FRONTEND_REPO" \
   --set image.tag="$TAG" \
@@ -341,7 +361,8 @@ helm upgrade --install canary "$ROOT/helm/canary" \
   --set endpoints.upload="$(svc_url upload)" \
   --set endpoints.streaming="$(svc_url streaming)" \
   --set endpoints.social="$(svc_url social)" \
-  --set endpoints.search="$(svc_url search)"
+  --set endpoints.search="$(svc_url search)" \
+  --set mesh.revisionTag="$MESH_TAG"
 
 echo ""
 echo "✓ Deploy complete!"

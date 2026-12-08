@@ -79,6 +79,30 @@ prometheus:
         memory: 512Mi
       limits:
         memory: 1536Mi
+%{ if mesh_tag != "" ~}
+    # An Istio sidecar that only writes Prometheus a workload certificate (istio.io: Prometheus,
+    # "TLS settings"): it captures no traffic, so every scrape goes out directly, and the
+    # ServiceMonitors of meshed workloads use the certificate for mutual TLS. Prometheus is then
+    # the caller `monitoring/kps-prometheus` in their authorization policies.
+    podMetadata:
+      labels:
+        istio.io/rev: ${mesh_tag}
+      annotations:
+        traffic.sidecar.istio.io/includeInboundPorts: ""
+        traffic.sidecar.istio.io/includeOutboundIPRanges: ""
+        proxy.istio.io/config: |
+          proxyMetadata:
+            OUTPUT_CERTS: /etc/istio-output-certs
+        sidecar.istio.io/userVolumeMount: '[{"name": "istio-certs", "mountPath": "/etc/istio-output-certs"}]'
+    volumes:
+      - name: istio-certs
+        emptyDir:
+          medium: Memory
+    volumeMounts:
+      - name: istio-certs
+        mountPath: /etc/prom-certs/
+        readOnly: true
+%{ endif ~}
     storageSpec:
       volumeClaimTemplate:
         spec:
@@ -107,6 +131,83 @@ prometheus:
         tls_config:
           ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
 
+%{ if mesh_tag != "" ~}
+  # Istio's scrapes, from samples/addons/extras/prometheus-operator.yaml (Istio 1.32.1): every
+  # sidecar's Envoy and agent stats on the port its prometheus.io annotations name (15020, plain
+  # HTTP, outside the mesh's traffic capture), and istiod's monitoring port.
+  additionalPodMonitors:
+    - name: envoy-stats
+      selector:
+        matchExpressions:
+          - { key: istio-prometheus-ignore, operator: DoesNotExist }
+      namespaceSelector:
+        any: true
+      jobLabel: envoy-stats
+      podMetricsEndpoints:
+        - path: /stats/prometheus
+          interval: 30s
+          relabelings:
+            - action: keep
+              sourceLabels: [__meta_kubernetes_pod_container_name]
+              regex: istio-proxy
+            - action: keep
+              sourceLabels: [__meta_kubernetes_pod_annotationpresent_prometheus_io_scrape]
+            - action: replace
+              regex: (\d+);((([0-9]+?)(\.|$)){4})
+              replacement: $2:$1
+              sourceLabels: [__meta_kubernetes_pod_annotation_prometheus_io_port, __meta_kubernetes_pod_ip]
+              targetLabel: __address__
+            - action: labeldrop
+              regex: __meta_kubernetes_pod_label_(.+)
+            - sourceLabels: [__meta_kubernetes_namespace]
+              action: replace
+              targetLabel: namespace
+            - sourceLabels: [__meta_kubernetes_pod_name]
+              action: replace
+              targetLabel: pod
+  additionalServiceMonitors:
+    - name: istiod
+      jobLabel: istio
+      targetLabels: [app]
+      selector:
+        matchExpressions:
+          - { key: istio, operator: In, values: [pilot] }
+      namespaceSelector:
+        matchNames: [istio-system]
+      endpoints:
+        - port: http-monitoring
+          interval: 30s
+
+additionalPrometheusRulesMap:
+  istio:
+    groups:
+      - name: istio
+        rules:
+          # Critical: with istiod down no pod can start in a meshed namespace (the injection
+          # webhook fails closed) and certificates stop renewing.
+          - alert: IstiodDown
+            expr: absent(up{job="pilot"} == 1)
+            for: 5m
+            labels:
+              severity: critical
+            annotations:
+              summary: No istiod replica is up; pods in meshed namespaces can't be created
+          - alert: MeshConnectionPoolOverflow
+            expr: sum by (destination_service_name, destination_service_namespace) (rate(istio_requests_total{reporter="source", response_flags=~"(.*,)?UO(,.*)?"}[5m])) > 0
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: Callers of {{ $labels.destination_service_name }} get 503s because its connection pool is full
+          - alert: MeshNoHealthyUpstream
+            expr: sum by (destination_service_name, destination_service_namespace) (rate(istio_requests_total{reporter="source", response_flags=~"(.*,)?UH(,.*)?"}[5m])) > 0
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: Callers of {{ $labels.destination_service_name }} get 503s because no replica is healthy
+
+%{ endif ~}
 alertmanager:
   podDisruptionBudget:
     enabled: true

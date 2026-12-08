@@ -1,0 +1,12 @@
+# Access logs only for failed requests (status 400 and up), mesh-wide, through the built-in
+# `envoy` provider (proxy stdout). Successful requests are already counted in istio_requests_total.
+apiVersion: telemetry.istio.io/v1
+kind: Telemetry
+metadata:
+  name: mesh-default
+spec:
+  accessLogging:
+    - providers:
+        - name: envoy
+      filter:
+        expression: "response.code >= 400"

@@ -87,6 +87,11 @@ locals {
     alertmanager             = "monitoring"
     valkey                   = "cache"
   }
+
+  # Namespaces whose pods all run an Istio sidecar (docs/DESIGN.md §10.18). monitoring stays out:
+  # the Prometheus Operator's admission webhook is called by the API server, which can't do mutual
+  # TLS, and node-exporter uses the host network. The canary and Prometheus pods join one by one.
+  meshed_namespaces = ["accounts", "discovery", "engagement", "media", "web", "cache"]
 }
 
 module "vpc" {
@@ -370,6 +375,11 @@ resource "kubernetes_namespace" "team" {
   metadata {
     name = each.key
   }
+
+  # The mesh label is set by kubernetes_labels.meshed_namespace, once the mesh exists.
+  lifecycle {
+    ignore_changes = [metadata[0].labels["istio.io/rev"]]
+  }
 }
 
 # Prometheus, Alertmanager and Grafana for this cluster (docs/DESIGN.md §10.16).
@@ -381,6 +391,7 @@ module "monitoring" {
   namespace             = kubernetes_namespace.team[local.service_namespaces["kube-prometheus-stack"]].metadata[0].name
   alertmanager_role_arn = module.irsa.role_arns["alertmanager"]
   page_topic_arn        = module.observability.page_topic_arn
+  mesh_tag              = module.mesh.tag
 }
 
 # Valkey for the apps that cache (docs/DESIGN.md §10.17). Each app gets its own user, limited to
@@ -400,6 +411,38 @@ module "cache" {
       namespace  = kubernetes_namespace.team[local.service_namespaces["video-catalog"]].metadata[0].name
       key_prefix = "feed:"
     }
+  }
+  mesh = {
+    mtls_mode             = var.mesh_mtls_mode
+    authorization_dry_run = var.mesh_authorization_dry_run
+    metrics_callers       = ["${local.service_namespaces["kube-prometheus-stack"]}/kps-prometheus"]
+  }
+
+  # The cache's Istio policies need the mesh's CRDs.
+  depends_on = [module.mesh]
+}
+
+# Istio in sidecar mode (docs/DESIGN.md §10.18).
+module "mesh" {
+  source = "../../../modules/mesh"
+
+  meshed_namespaces     = [for ns in local.meshed_namespaces : kubernetes_namespace.team[ns].metadata[0].name]
+  mtls_mode             = var.mesh_mtls_mode
+  authorization_dry_run = var.mesh_authorization_dry_run
+}
+
+# A pod gets its sidecar when it is created, from the revision tag its namespace names. Labelled
+# only once the tag's webhook exists, so no pod is created there without one.
+resource "kubernetes_labels" "meshed_namespace" {
+  for_each = toset(local.meshed_namespaces)
+
+  api_version = "v1"
+  kind        = "Namespace"
+  metadata {
+    name = kubernetes_namespace.team[each.key].metadata[0].name
+  }
+  labels = {
+    "istio.io/rev" = module.mesh.tag
   }
 }
 
@@ -682,6 +725,14 @@ resource "kubernetes_manifest" "nodepool_arm64" {
     spec = {
       template = {
         spec = {
+          # A new node stays tainted until istio-cni runs on it (istiod removes the taint), so no
+          # pod starts before its traffic can be redirected into its sidecar.
+          startupTaints = [
+            {
+              key    = "cni.istio.io/not-ready"
+              effect = "NoSchedule"
+            },
+          ]
           nodeClassRef = {
             group = "eks.amazonaws.com"
             kind  = "NodeClass"
@@ -728,4 +779,8 @@ resource "kubernetes_manifest" "nodepool_arm64" {
       }
     }
   }
+
+  # istiod removes the startup taint once istio-cni is ready on a node; both must exist before any
+  # node carries it.
+  depends_on = [module.mesh]
 }

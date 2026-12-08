@@ -15,4 +15,15 @@ spec:
     - port: metrics
       path: /metrics
       interval: {{ .Values.metrics.interval }}
+      {{- if and .Values.mesh.enabled (eq .Values.mesh.mtls "STRICT") }}
+      # Mutual TLS with the certificates Prometheus's Istio sidecar writes (istio.io: Prometheus,
+      # "TLS settings"). The proxy's certificate names a SPIFFE identity rather than a hostname, so
+      # the hostname check is off; the CA check stays.
+      scheme: https
+      tlsConfig:
+        caFile: /etc/prom-certs/root-cert.pem
+        certFile: /etc/prom-certs/cert-chain.pem
+        keyFile: /etc/prom-certs/key.pem
+        insecureSkipVerify: true
+      {{- end }}
 {{- end }}

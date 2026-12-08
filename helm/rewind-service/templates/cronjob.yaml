@@ -24,9 +24,7 @@ spec:
             app: {{ .Release.Name }}
         spec:
           restartPolicy: {{ .Values.cronjob.restartPolicy }}
-          {{- if .Values.serviceAccount.roleArn }}
           serviceAccountName: {{ .Release.Name }}
-          {{- end }}
           nodeSelector:
             kubernetes.io/arch: arm64
           containers:

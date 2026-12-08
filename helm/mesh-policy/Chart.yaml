@@ -1,0 +1,5 @@
+apiVersion: v2
+name: mesh-policy
+description: Mesh-wide Istio policy for Rewind - mutual TLS mode, deny-by-default per namespace, access logs
+type: application
+version: 0.1.0

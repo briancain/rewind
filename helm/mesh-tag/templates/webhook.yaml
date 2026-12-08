@@ -1,0 +1,65 @@
+{{- /*
+The two injection webhooks of a revision tag, as in the istiod chart's revision-tags-mwc.yaml
+(Istio 1.32.1): one for namespaces labelled with the tag, one for pods labelled with it in
+namespaces that aren't. istiod fills in caBundle for webhooks carrying its revision label, and
+reads istio.io/tag to learn which namespaces the tag covers.
+*/ -}}
+{{- if not .Values.revision }}{{ fail "revision is required" }}{{ end }}
+{{- define "mesh-tag.webhook" }}
+- name: {{ .prefix }}sidecar-injector.istio.io
+  clientConfig:
+    service:
+      name: istiod-{{ .revision }}
+      namespace: {{ .namespace }}
+      path: /inject
+      port: 443
+  sideEffects: None
+  rules:
+    - operations: ["CREATE"]
+      apiGroups: [""]
+      apiVersions: ["v1"]
+      resources: ["pods"]
+  # A pod in a meshed namespace is never created without its proxy: while istiod is down, pod
+  # creation there fails (docs/DESIGN.md §10.18).
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  admissionReviewVersions: ["v1"]
+{{- end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: istio-revision-tag-{{ .Values.tag }}
+  labels:
+    istio.io/tag: {{ .Values.tag }}
+    istio.io/rev: {{ .Values.revision | quote }}
+    app: sidecar-injector
+    app.kubernetes.io/name: istiod
+webhooks:
+{{- include "mesh-tag.webhook" (dict "prefix" "rev.namespace." "revision" .Values.revision "namespace" .Release.Namespace) }}
+  namespaceSelector:
+    matchExpressions:
+      - key: istio.io/rev
+        operator: In
+        values: [{{ .Values.tag | quote }}]
+      - key: istio-injection
+        operator: DoesNotExist
+  objectSelector:
+    matchExpressions:
+      - key: sidecar.istio.io/inject
+        operator: NotIn
+        values: ["false"]
+{{- include "mesh-tag.webhook" (dict "prefix" "rev.object." "revision" .Values.revision "namespace" .Release.Namespace) }}
+  namespaceSelector:
+    matchExpressions:
+      - key: istio.io/rev
+        operator: DoesNotExist
+      - key: istio-injection
+        operator: DoesNotExist
+  objectSelector:
+    matchExpressions:
+      - key: sidecar.istio.io/inject
+        operator: NotIn
+        values: ["false"]
+      - key: istio.io/rev
+        operator: In
+        values: [{{ .Values.tag | quote }}]

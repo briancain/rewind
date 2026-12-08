@@ -562,6 +562,144 @@
           "legendFormat": "{{job}} {{operation}}"
         }
       ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Mesh retries",
+      "description": "Retries the callers' Istio proxies made, per destination (Envoy cluster). Apps don't retry; only the mesh does.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 47,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (cluster_name) (rate(envoy_cluster_upstream_rq_retry{cluster_name=~\"outbound\\\\|.*\"}[$__rate_interval]))",
+          "legendFormat": "{{cluster_name}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Replicas ejected",
+      "description": "Replicas callers have stopped sending to after repeated connect failures, resets or timeouts (outlier detection), summed over callers.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 47,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (cluster_name) (envoy_cluster_outlier_detection_ejections_active{cluster_name=~\"outbound\\\\|.*\"})",
+          "legendFormat": "{{cluster_name}}"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Mesh 503s by reason",
+      "description": "Failed calls by Envoy response flag: UO connection pool full, UH no healthy replica, URX retries exhausted, UF connect failure.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 47,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (destination_service_name, response_flags) (rate(istio_requests_total{reporter=\"source\", response_flags=~\"(.*,)?(UO|UH|URX|UF|UT)(,.*)?\"}[$__rate_interval]))",
+          "legendFormat": "{{destination_service_name}} {{response_flags}}"
+        }
+      ]
     }
   ]
 }

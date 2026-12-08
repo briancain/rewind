@@ -13,3 +13,8 @@ output "public_subnet_ids" {
 output "nat_gateway_ip" {
   value = aws_eip.nat.public_ip
 }
+
+output "public_subnet_cidrs" {
+  description = "CIDRs of the public subnets (the load balancer's nodes take their addresses from these)"
+  value       = var.public_subnets
+}

@@ -1,0 +1,13 @@
+# Installed into the mesh root namespace (istio-system) by infra/modules/mesh.
+
+# Mesh-wide PeerAuthentication mode. PERMISSIVE accepts plaintext and mutual TLS while workloads
+# join; STRICT refuses plaintext. A workload's own PeerAuthentication (helm/rewind-service) wins
+# over this one for that workload.
+mtlsMode: STRICT
+
+# Namespaces that get an allow-nothing AuthorizationPolicy: a request no other policy allows there
+# is denied. Each service's own ALLOW policy (helm/rewind-service) lists its callers.
+namespaces: []
+
+# Log what the allow-nothing policies would deny without denying it.
+dryRun: false

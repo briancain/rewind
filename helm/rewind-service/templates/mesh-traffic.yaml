@@ -1,0 +1,64 @@
+{{- if and .Values.mesh.enabled (not .Values.cronjob.enabled) }}
+{{- $host := printf "%s.%s.svc.cluster.local" .Release.Name .Release.Namespace }}
+# How callers' proxies reach this service. Retries live here, at one layer only: the apps never
+# retry. Only the listed read routes get a retry and a timeout below the callers' own 300 ms
+# timeout; every other route keeps Istio's default retry, which only fires when no request was sent.
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app: {{ .Release.Name }}
+spec:
+  hosts:
+    - {{ $host }}
+  http:
+    {{- range .Values.mesh.retryRoutes }}
+    - name: {{ .name }}
+      match:
+        - uri:
+            exact: {{ .path }}
+          {{- with .method }}
+          method:
+            exact: {{ . }}
+          {{- end }}
+      route:
+        - destination:
+            host: {{ $host }}
+            port:
+              number: {{ $.Values.service.port }}
+      timeout: {{ .timeout }}
+      retries:
+        attempts: {{ .attempts }}
+        perTryTimeout: {{ .perTryTimeout }}
+        retryOn: {{ $.Values.mesh.retryOn }}
+    {{- end }}
+    - name: default
+      route:
+        - destination:
+            host: {{ $host }}
+            port:
+              number: {{ .Values.service.port }}
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app: {{ .Release.Name }}
+spec:
+  host: {{ $host }}
+  trafficPolicy:
+    # Retries may add at most this share of the requests in flight, so a struggling service isn't
+    # buried under retries.
+    retryBudget:
+      {{- toYaml .Values.mesh.retryBudget | nindent 6 }}
+    # Stop sending to a replica that keeps failing at the gateway level, for a while.
+    outlierDetection:
+      {{- toYaml .Values.mesh.outlierDetection | nindent 6 }}
+    loadBalancer:
+      # Setting outlierDetection otherwise turns on zone-local routing. With one replica per zone
+      # that sends each caller, and its retries, to the same pod.
+      localityLbSetting:
+        enabled: false
+{{- end }}

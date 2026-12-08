@@ -29,6 +29,11 @@ spec:
           labels:
             app: canary
             tier: {{ $job.tier }}
+            {{- if $.Values.mesh.revisionTag }}
+            # The canary's namespace (monitoring) isn't in the mesh, so its pods opt in one by one:
+            # the services it calls accept only mutual TLS from known identities.
+            istio.io/rev: {{ $.Values.mesh.revisionTag }}
+            {{- end }}
         spec:
           serviceAccountName: {{ $.Values.serviceAccount.name }}
           restartPolicy: Never

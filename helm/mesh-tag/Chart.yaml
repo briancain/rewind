@@ -1,0 +1,5 @@
+apiVersion: v2
+name: mesh-tag
+description: Istio revision tag (injection webhook and Service) pointing at one istiod revision
+type: application
+version: 0.1.0

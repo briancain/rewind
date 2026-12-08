@@ -15,9 +15,7 @@ spec:
       labels:
         app: {{ .Release.Name }}
     spec:
-      {{- if .Values.serviceAccount.roleArn }}
       serviceAccountName: {{ .Release.Name }}
-      {{- end }}
       nodeSelector:
         kubernetes.io/arch: arm64
       # HA: required zone anti-affinity — two replicas of this service can never share an AZ, so the

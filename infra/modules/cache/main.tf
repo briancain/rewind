@@ -49,6 +49,16 @@ variable "storage_class" {
   type        = string
 }
 
+variable "mesh" {
+  description = "Istio for the cache namespace (docs/DESIGN.md §10.18): null without the mesh"
+  type = object({
+    mtls_mode             = string
+    authorization_dry_run = bool
+    metrics_callers       = list(string)
+  })
+  default = null
+}
+
 variable "password_version" {
   description = "Bump to generate and write new passwords for every user"
   type        = number
@@ -212,8 +222,10 @@ resource "helm_release" "valkey" {
     }
 
     metrics = {
-      enabled        = true
-      serviceMonitor = { enabled = true }
+      enabled = true
+      # In the mesh the scrape needs mutual TLS, which the chart's ServiceMonitor can't do; the
+      # cache-mesh release below carries one that can.
+      serviceMonitor = { enabled = var.mesh == null }
       exporter       = { resources = local.small }
       prometheusRule = {
         enabled = true
@@ -234,6 +246,14 @@ resource "helm_release" "valkey" {
             annotations = { summary = "The Valkey primary has fewer than 2 connected replicas" }
           },
           {
+            # Without this, a broken scrape would silence the two alerts above instead of firing.
+            alert       = "ValkeyMetricsMissing"
+            expr        = "absent(redis_instance_info{namespace=\"${var.namespace}\"})"
+            for         = "10m"
+            labels      = { severity = "warning" }
+            annotations = { summary = "Prometheus has no Valkey metrics from ${var.namespace}; the Valkey alerts can't fire" }
+          },
+          {
             alert       = "ValkeyMemoryNearlyFull"
             expr        = "max(redis_memory_used_bytes{namespace=\"${var.namespace}\"} / redis_memory_max_bytes{namespace=\"${var.namespace}\"}) > 0.9"
             for         = "15m"
@@ -249,6 +269,23 @@ resource "helm_release" "valkey" {
     aws_secretsmanager_secret_version.user,
     kubernetes_secret_v1.client,
   ]
+}
+
+# Who may reach Valkey, mutual TLS for its namespace, and the exporter scrape over it.
+resource "helm_release" "mesh" {
+  count = var.mesh == null ? 0 : 1
+
+  name      = "valkey-mesh"
+  namespace = var.namespace
+  chart     = "${path.module}/../../../helm/cache-mesh"
+
+  values = [yamlencode({
+    release        = helm_release.valkey.name
+    mtlsMode       = var.mesh.mtls_mode
+    dryRun         = var.mesh.authorization_dry_run
+    clients        = [for name, c in var.clients : "${c.namespace}/${name}"]
+    metricsCallers = var.mesh.metrics_callers
+  })]
 }
 
 output "haproxy_host" {
