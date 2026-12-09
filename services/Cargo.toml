@@ -11,6 +11,7 @@ members = [
     "search",
     "delete-cleanup",
     "canary",
+    "analytics-ingest",
 ]
 
 [workspace.dependencies]
@@ -30,6 +31,8 @@ aws-sdk-mediaconvert = "1"
 aws-sdk-cloudwatch = "1"
 aws-sdk-cloudfront = "1"
 aws-sdk-secretsmanager = "1"
+aws-sdk-firehose = "1"
+aws-sdk-athena = "1"
 rsa = { version = "0.9", features = ["sha1"] }
 sha1 = { version = "0.10", features = ["oid"] }
 base64 = "0.22"

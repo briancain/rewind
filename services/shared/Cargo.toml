@@ -22,7 +22,6 @@ uuid = { workspace = true }
 prometheus-client = { workspace = true }
 redis = { workspace = true }
 reqwest = { workspace = true }
-sha2 = { workspace = true }
 lapin = { workspace = true }
 futures-util = { workspace = true }
 chrono = { workspace = true }
