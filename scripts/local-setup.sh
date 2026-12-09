@@ -67,6 +67,7 @@ echo ""
 echo "Creating S3 buckets..."
 $S3 s3 mb s3://rewind-raw 2>/dev/null && echo "  rewind-raw ✓" || echo "  rewind-raw (exists)"
 $S3 s3 mb s3://rewind-videos 2>/dev/null && echo "  rewind-videos ✓" || echo "  rewind-videos (exists)"
+$S3 s3 mb s3://rewind-lake 2>/dev/null && echo "  rewind-lake ✓" || echo "  rewind-lake (exists)"
 
 echo "  Setting CORS on buckets..."
 for bucket in rewind-raw rewind-videos; do
@@ -95,6 +96,14 @@ $SQS create-queue --queue-name delete-cleanup-dlq.fifo \
   --attributes FifoQueue=true 2>/dev/null && echo "  delete-cleanup-dlq.fifo ✓" || echo "  delete-cleanup-dlq.fifo (exists)"
 $SQS create-queue --queue-name delete-cleanup-events.fifo \
   --attributes FifoQueue=true,ContentBasedDeduplication=true 2>/dev/null && echo "  delete-cleanup-events.fifo ✓" || echo "  delete-cleanup-events.fifo (exists)"
+
+# The analytics lake's stream. LocalStack's Firehose writes the raw JSON lines to the bucket (no
+# Parquet conversion and no prefix expressions), which is enough to see analytics-ingest work.
+echo ""
+echo "Creating the Firehose stream..."
+$S3 firehose create-delivery-stream --delivery-stream-name rewind-events \
+  --s3-destination-configuration RoleARN=arn:aws:iam::000000000000:role/firehose,BucketARN=arn:aws:s3:::rewind-lake,Prefix=events/ \
+  > /dev/null 2>&1 && echo "  rewind-events ✓" || echo "  rewind-events (exists)"
 
 echo ""
 echo "Local dev environment ready!"

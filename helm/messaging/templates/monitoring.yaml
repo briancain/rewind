@@ -136,11 +136,11 @@ spec:
         {{- if not (hasPrefix "drill." $q) }}
         - alert: RabbitMQQueueBacklog
           expr: |
-            max (rabbitmq_detailed_queue_messages_ready{namespace="{{ $ns }}", vhost="{{ $.Values.vhost }}", queue="{{ $q }}"}) > 1000
-          for: 10m
+            max (rabbitmq_detailed_queue_messages_ready{namespace="{{ $ns }}", vhost="{{ $.Values.vhost }}", queue="{{ $q }}"}) > {{ $spec.backlogThreshold | default 1000 | int }}
+          for: {{ $spec.backlogFor | default "10m" }}
           labels: {severity: warning, queue: "{{ $q }}"}
           annotations:
-            summary: "{{ $q }} has more than 1000 events waiting"
+            summary: "{{ $q }} has more than {{ $spec.backlogThreshold | default 1000 | int }} events waiting"
         - alert: RabbitMQQueueNoConsumers
           expr: |
             max (rabbitmq_detailed_queue_consumers{namespace="{{ $ns }}", vhost="{{ $.Values.vhost }}", queue="{{ $q }}"}) == 0

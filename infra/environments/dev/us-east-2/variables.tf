@@ -120,3 +120,10 @@ variable "messaging_enforce_pod_security" {
   type        = bool
   default     = true
 }
+
+# Off only while the data namespace's first pods are checked against the restricted level.
+variable "data_enforce_pod_security" {
+  description = "Enforce the restricted Pod Security level in the data namespace"
+  type        = bool
+  default     = true
+}

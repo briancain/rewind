@@ -136,3 +136,23 @@ output "amqp_host" {
   description = "In-cluster RabbitMQ address the apps publish to and consume from"
   value       = module.messaging.amqp_host
 }
+
+output "analytics_stream_name" {
+  description = "Firehose stream analytics-ingest writes to"
+  value       = module.analytics.stream_name
+}
+
+output "analytics_workgroup" {
+  description = "Athena workgroup for lake queries"
+  value       = module.analytics.workgroup_name
+}
+
+output "analytics_database" {
+  description = "Glue database holding the lake's events table"
+  value       = module.analytics.database_name
+}
+
+output "analytics_bucket" {
+  description = "Lake bucket"
+  value       = module.analytics.bucket_name
+}

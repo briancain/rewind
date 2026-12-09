@@ -1,0 +1,38 @@
+# Forwards events from its RabbitMQ queue (analytics-ingest.events) to the analytics lake's Firehose
+# stream (docs/DESIGN.md §10.20). Serves only /health and its metrics.
+container:
+  port: 8087
+
+# RabbitMQ password for its own broker user, written by Terraform (infra/modules/messaging).
+secretEnv:
+  - name: AMQP_PASSWORD
+    secretName: analytics-ingest-rabbitmq-credentials
+    key: password
+
+# The data namespace runs at the restricted Pod Security level. The CloudWatch add-on's injected
+# language agents don't pass it and a Rust binary doesn't use them.
+podAnnotations:
+  instrumentation.opentelemetry.io/inject-java: "false"
+  instrumentation.opentelemetry.io/inject-nodejs: "false"
+  instrumentation.opentelemetry.io/inject-python: "false"
+  instrumentation.opentelemetry.io/inject-dotnet: "false"
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+# Holds up to 1,000 unacknowledged events (about 1 MB) plus a batch in flight.
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi

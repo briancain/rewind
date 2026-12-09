@@ -70,6 +70,18 @@ variable "delete_cleanup_queue_arn" {
   type        = string
 }
 
+# The analytics lake (infra/modules/analytics) this Region's analytics-ingest and trending roles use.
+variable "analytics" {
+  description = "Analytics lake ARNs and names: firehose_stream_arn, bucket_arn, workgroup_arn, glue_arns (catalog, database, table) and region"
+  type = object({
+    firehose_stream_arn = string
+    bucket_arn          = string
+    workgroup_arn       = string
+    glue_arns           = map(string)
+    region              = string
+  })
+}
+
 variable "alert_page_topic_arn" {
   description = "SNS topic Alertmanager publishes critical alerts to"
   type        = string
@@ -413,6 +425,69 @@ locals {
           Effect   = "Allow"
           Action   = ["sns:Publish"]
           Resource = var.alert_page_topic_arn
+        },
+      ]
+    })
+
+    # analytics-ingest: forwards events to the lake's Firehose stream, nothing else (docs/DESIGN.md
+    # §10.20). Firehose writes S3 with its own role.
+    analytics-ingest = jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Effect   = "Allow"
+        Action   = ["firehose:PutRecordBatch"]
+        Resource = var.analytics.firehose_stream_arn
+      }]
+    })
+
+    # trending: the nightly job (the analytics-ingest image run as `analytics-ingest trending`).
+    # Queries the lake in its one workgroup, whose settings it can't change, and writes only this
+    # Region's item in the trending table.
+    trending = jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Effect   = "Allow"
+          Action   = ["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:StopQueryExecution", "athena:GetWorkGroup"]
+          Resource = var.analytics.workgroup_arn
+        },
+        {
+          # No other workgroup (the account's `primary` has no scan cap). Data catalogs are left
+          # out of the deny so a query's catalog lookup isn't refused.
+          Effect      = "Deny"
+          Action      = ["athena:*"]
+          NotResource = [var.analytics.workgroup_arn, "arn:aws:athena:*:*:datacatalog/*"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["glue:GetDatabase", "glue:GetTable", "glue:GetPartitions"]
+          Resource = values(var.analytics.glue_arns)
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["s3:ListBucket", "s3:GetBucketLocation", "s3:ListBucketMultipartUploads"]
+          Resource = var.analytics.bucket_arn
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["s3:GetObject"]
+          Resource = "${var.analytics.bucket_arn}/events/*"
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"]
+          Resource = "${var.analytics.bucket_arn}/athena-results/*"
+        },
+        {
+          # Only its own Region's item. ForAllValues is true when the key is absent, hence the Null
+          # guard.
+          Effect   = "Allow"
+          Action   = ["dynamodb:PutItem"]
+          Resource = var.dynamodb_table_arns["trending"]
+          Condition = {
+            "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = [var.analytics.region] }
+            Null                        = { "dynamodb:LeadingKeys" = "false" }
+          }
         },
       ]
     })

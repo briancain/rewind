@@ -12,6 +12,10 @@
 //! * `wrong-key`: publishes a routing key the drill user doesn't own; passes when RabbitMQ refuses.
 //! * `refused`: connects once; passes when the connection fails (run as a service account the mesh
 //!   doesn't admit to the broker).
+//! * `lake <count> <per-second>`: publishes `count` `drill.lake` events with confirms, ids
+//!   `drill-<run>-<n>`, at a steady rate so analytics-ingest pods can be killed meanwhile
+//!   (docs/DESIGN.md §10.20). Reports the run id and which publishes weren't confirmed;
+//!   scripts/rabbitmq-drill.sh then checks the lake holds every confirmed one.
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
@@ -75,6 +79,15 @@ pub async fn run(name: &str) -> i32 {
         "poison-send" => poison_send(&config).await,
         "poison-clear" => poison_clear(&config).await,
         "wrong-key" => wrong_key(&config).await,
+        "lake" => {
+            let arg = |i: usize, default: u32| {
+                std::env::args()
+                    .nth(i)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(default)
+            };
+            lake(&config, arg(3, 5000), arg(4, 25).max(1)).await
+        }
         "refused" => match open(&config, false).await {
             Err(e) => result(true, serde_json::json!({ "drill": "refused", "error": e })),
             Ok(_) => result(
@@ -87,6 +100,82 @@ pub async fn run(name: &str) -> i32 {
             serde_json::json!({ "error": format!("unknown drill {other}") }),
         ),
     }
+}
+
+async fn lake(config: &EventsConfig, count: u32, per_second: u32) -> i32 {
+    let run = uuid::Uuid::new_v4().simple().to_string();
+    let region = std::env::var("AWS_DEFAULT_REGION").unwrap_or_else(|_| "local".to_string());
+    let source = format!("/rewind/{region}/drill");
+    let mut outcomes: BTreeMap<&'static str, u32> = BTreeMap::new();
+    let mut unconfirmed: Vec<u32> = Vec::new();
+    let mut session: Option<(Connection, Channel)> = None;
+    let interval = Duration::from_secs(1) / per_second;
+    let start = Instant::now();
+
+    for n in 0..count {
+        tokio::time::sleep_until((start + interval * n).into()).await;
+        if session.is_none() {
+            match open(config, true).await {
+                Ok(s) => session = Some(s),
+                Err(_) => {
+                    *outcomes.entry("unavailable").or_default() += 1;
+                    unconfirmed.push(n);
+                    continue;
+                }
+            }
+        }
+        let (_, channel) = session.as_ref().expect("opened above");
+        let event = shared::events::Event::new(
+            &source,
+            &region,
+            "drill.lake",
+            format!("drill-{run}-{n}"),
+            serde_json::json!({}),
+        );
+        let body = serde_json::to_vec(&event).expect("serializing an event");
+        let outcome = match channel
+            .basic_publish(
+                EXCHANGE.into(),
+                "drill.lake".into(),
+                BasicPublishOptions {
+                    mandatory: true,
+                    ..Default::default()
+                },
+                &body,
+                BasicProperties::default()
+                    .with_delivery_mode(2)
+                    .with_content_type("application/json".into()),
+            )
+            .await
+        {
+            Err(_) => "error",
+            Ok(confirm) => match tokio::time::timeout(CONFIRM_TIMEOUT, confirm).await {
+                Err(_) => "timeout",
+                Ok(Err(_)) => "error",
+                Ok(Ok(Confirmation::Ack(None))) => "confirmed",
+                Ok(Ok(Confirmation::Ack(Some(_)))) => "returned",
+                Ok(Ok(_)) => "nacked",
+            },
+        };
+        *outcomes.entry(outcome).or_default() += 1;
+        if outcome != "confirmed" {
+            unconfirmed.push(n);
+        }
+        if outcome == "error" || outcome == "timeout" {
+            session = None;
+        }
+    }
+    result(
+        true,
+        serde_json::json!({
+            "drill": "lake",
+            "run": run,
+            "published": count,
+            "published_seconds": start.elapsed().as_secs(),
+            "outcomes": outcomes,
+            "unconfirmed": unconfirmed,
+        }),
+    )
 }
 
 async fn node_loss(config: &EventsConfig) -> i32 {

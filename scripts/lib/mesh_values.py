@@ -41,6 +41,7 @@ CALLERS = {
     # Queue workers: only Prometheus reaches them (metricsCallers).
     "transcode": [],
     "delete-cleanup": [],
+    "analytics-ingest": [],
     # Reached only by the load balancer, in plaintext (plaintextPorts below).
     "frontend": [],
 }

@@ -206,6 +206,45 @@ additionalPrometheusRulesMap:
               severity: warning
             annotations:
               summary: Callers of {{ $labels.destination_service_name }} get 503s because no replica is healthy
+  # The analytics lake (docs/DESIGN.md §10.20). A lake outage pages through the Firehose CloudWatch
+  # alarms; these cover the trending job and analytics-ingest itself.
+  rewind-analytics:
+    groups:
+      - name: rewind-analytics
+        rules:
+          # Critical: step 7's "up next" rail reads this result. 26 hours allows one missed run's
+          # retries. The second half fires for a job that never succeeded at all.
+          - alert: TrendingStale
+            expr: |
+              (time() - max by (namespace, cronjob) (kube_cronjob_status_last_successful_time{namespace="data", cronjob="trending"}) > 93600)
+              or
+              (absent(kube_cronjob_status_last_successful_time{namespace="data", cronjob="trending"})
+                and on() (time() - max by (namespace, cronjob) (kube_cronjob_created{namespace="data", cronjob="trending"}) > 93600))
+            for: 10m
+            labels:
+              severity: critical
+            annotations:
+              summary: The trending job hasn't succeeded for over 26 hours
+          - alert: AnalyticsPutFailures
+            expr: sum(rate(analytics_records_total{outcome="failed"}[5m])) > 0
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: Firehose keeps refusing analytics-ingest's records (they are retried; events wait in the queue)
+          - alert: AnalyticsEventsHeldLong
+            expr: max(analytics_oldest_held_timestamp_seconds) > 0 and time() - max(analytics_oldest_held_timestamp_seconds) > 60
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: analytics-ingest has held an event unacknowledged for over a minute
+          - alert: AnalyticsPaused
+            expr: sum(increase(analytics_pauses_total[15m])) > 0
+            labels:
+              severity: warning
+            annotations:
+              summary: analytics-ingest handed its events back and paused because Firehose kept failing
 
 %{ endif ~}
 alertmanager:

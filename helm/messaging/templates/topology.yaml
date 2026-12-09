@@ -132,6 +132,8 @@ spec:
 ---
 # Poison messages: 5 failed deliveries (reject with requeue, or a lost connection), retried after
 # 1 s up to 30 s, then dead-lettered. At-least-once dead-lettering needs overflow reject-publish.
+# A queue whose consumer holds deliveries for a while (analytics-ingest batches) pins the consumer
+# timeout, so its own hold limit can't silently exceed the broker's.
 apiVersion: rabbitmq.com/v1beta1
 kind: Policy
 metadata:
@@ -150,7 +152,10 @@ spec:
     dead-letter-routing-key: {{ $q }}
     dead-letter-strategy: at-least-once
     overflow: reject-publish
-    max-length: 100000
+    max-length: {{ $spec.maxLength | default 100000 | int }}
+    {{- with $spec.consumerTimeoutMs }}
+    consumer-timeout: {{ . | int }}
+    {{- end }}
   {{- include "messaging.ref" $c }}
 ---
 apiVersion: rabbitmq.com/v1beta1

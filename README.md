@@ -274,6 +274,19 @@ kubectl -n messaging port-forward svc/rewind 15672           # management UI; lo
 
 Locally, `./scripts/dev.sh` starts a RabbitMQ container with the same topology (`docker/rabbitmq/definitions.json`).
 
+### Analytics lake
+
+analytics-ingest (namespace `data`) sends view and delete events through Firehose to a per-region S3 lake as Parquet, with a Glue table and an Athena workgroup (`infra/modules/analytics`). The nightly `trending` CronJob ranks the last 7 days' views and writes each region's top 50 to the `trending` table (docs/DESIGN.md §10.20). To query the lake:
+
+```bash
+aws athena start-query-execution --work-group rewind-dev-analytics \
+  --query-execution-context Database=rewind_dev_analytics \
+  --query-string "SELECT event_type, count(DISTINCT id) FROM events WHERE dt = '$(date -u +%F)' GROUP BY 1"
+kubectl -n data create job --from=cronjob/trending trending-manual   # run trending now
+```
+
+Locally, `./scripts/dev.sh` runs analytics-ingest against LocalStack's Firehose, which writes the raw records to `s3://rewind-lake` (no Parquet).
+
 ## Continuous Integration
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on every push and PR:

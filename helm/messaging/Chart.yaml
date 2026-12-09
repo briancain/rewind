@@ -2,4 +2,4 @@ apiVersion: v2
 name: messaging
 description: Rewind's RabbitMQ cluster, its topology and users (Topology Operator objects), Istio policy and monitoring, in the messaging namespace
 type: application
-version: 0.1.3
+version: 0.1.4

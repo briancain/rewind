@@ -385,6 +385,31 @@ resource "aws_dynamodb_table" "transcode_jobs" {
 
 # --- Outputs ---
 
+# trending: the nightly trending job's result, one item per Region (hash key `region`), written by
+# that Region's job and replicated so either Region can read both (docs/DESIGN.md §10.20). Holds
+# video ids and scores only; readers must still check each video's visibility.
+resource "aws_dynamodb_table" "trending" {
+  name             = "${var.name}-trending"
+  billing_mode     = "PAY_PER_REQUEST"
+  hash_key         = "region"
+  stream_enabled   = true
+  stream_view_type = local.stream_view_type
+
+  attribute {
+    name = "region"
+    type = "S"
+  }
+
+  dynamic "replica" {
+    for_each = toset(var.replica_regions)
+    content {
+      region_name = replica.value
+    }
+  }
+
+  tags = var.tags
+}
+
 output "dynamodb_table_arns" {
   value = {
     users               = aws_dynamodb_table.users.arn
@@ -398,6 +423,7 @@ output "dynamodb_table_arns" {
     invite_codes        = aws_dynamodb_table.invite_codes.arn
     verification_tokens = aws_dynamodb_table.verification_tokens.arn
     transcode_jobs      = aws_dynamodb_table.transcode_jobs.arn
+    trending            = aws_dynamodb_table.trending.arn
   }
 }
 

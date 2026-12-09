@@ -54,5 +54,15 @@ eventLog: rewind.events.log
 consumerQueues:
   video-catalog.feed-invalidation:
     bindings: [video.published, video.deleted, drill.poison]
+  # analytics-ingest forwards these to the analytics lake (docs/DESIGN.md §10.20). Only what the
+  # trending job uses and the lake's heartbeat: video.published and comment.created ids carry a
+  # timestamp and a comment id. Sized for days of a Firehose outage; a full queue makes every
+  # publisher see nacks (reject-publish). It holds deliveries up to 10 minutes per batch.
+  analytics-ingest.events:
+    bindings: [video.viewed, video.deleted, canary.ping, drill.lake]
+    maxLength: 500000
+    backlogThreshold: 10000
+    backlogFor: 15m
+    consumerTimeoutMs: 1800000
   drill.node-loss:
     bindings: [drill.node-loss]

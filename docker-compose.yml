@@ -11,7 +11,7 @@ services:
     ports:
       - "127.0.0.1:4566:4566"
     environment:
-      - SERVICES=s3,sqs
+      - SERVICES=s3,sqs,firehose
       - GATEWAY_LISTEN=0.0.0.0:4566
 
   opensearch:

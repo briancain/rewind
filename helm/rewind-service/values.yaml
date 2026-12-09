@@ -110,3 +110,18 @@ cronjob:
   startingDeadlineSeconds: 120
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
+  # Optional; unset renders nothing. timeZone e.g. "Etc/UTC"; podFailurePolicy is the Job's
+  # podFailurePolicy block as is.
+  timeZone: ""
+  activeDeadlineSeconds: null
+  podFailurePolicy: null
+
+# Optional pod settings for releases in namespaces at the restricted Pod Security level
+# (docs/DESIGN.md §10.20); unset renders nothing, so other releases are unchanged.
+#   podAnnotations: added to the pod template (e.g. the OpenTelemetry inject-* "false" opt-outs)
+#   podSecurityContext / securityContext: pod and container securityContext blocks as is
+#   automountServiceAccountToken: true or false to set it; null leaves the Kubernetes default
+podAnnotations: {}
+podSecurityContext: {}
+securityContext: {}
+automountServiceAccountToken: null

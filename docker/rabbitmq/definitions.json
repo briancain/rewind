@@ -10,13 +10,20 @@
   "queues": [
     { "name": "rewind.events.log", "vhost": "rewind", "durable": true, "auto_delete": false, "arguments": { "x-queue-type": "stream" } },
     { "name": "video-catalog.feed-invalidation", "vhost": "rewind", "durable": true, "auto_delete": false, "arguments": { "x-queue-type": "quorum" } },
-    { "name": "video-catalog.feed-invalidation.dlq", "vhost": "rewind", "durable": true, "auto_delete": false, "arguments": { "x-queue-type": "quorum" } }
+    { "name": "video-catalog.feed-invalidation.dlq", "vhost": "rewind", "durable": true, "auto_delete": false, "arguments": { "x-queue-type": "quorum" } },
+    { "name": "analytics-ingest.events", "vhost": "rewind", "durable": true, "auto_delete": false, "arguments": { "x-queue-type": "quorum" } },
+    { "name": "analytics-ingest.events.dlq", "vhost": "rewind", "durable": true, "auto_delete": false, "arguments": { "x-queue-type": "quorum" } }
   ],
   "bindings": [
     { "source": "rewind.events", "vhost": "rewind", "destination": "rewind.events.log", "destination_type": "queue", "routing_key": "#", "arguments": {} },
     { "source": "rewind.events", "vhost": "rewind", "destination": "video-catalog.feed-invalidation", "destination_type": "queue", "routing_key": "video.published", "arguments": {} },
     { "source": "rewind.events", "vhost": "rewind", "destination": "video-catalog.feed-invalidation", "destination_type": "queue", "routing_key": "video.deleted", "arguments": {} },
-    { "source": "rewind.dlx", "vhost": "rewind", "destination": "video-catalog.feed-invalidation.dlq", "destination_type": "queue", "routing_key": "video-catalog.feed-invalidation", "arguments": {} }
+    { "source": "rewind.dlx", "vhost": "rewind", "destination": "video-catalog.feed-invalidation.dlq", "destination_type": "queue", "routing_key": "video-catalog.feed-invalidation", "arguments": {} },
+    { "source": "rewind.events", "vhost": "rewind", "destination": "analytics-ingest.events", "destination_type": "queue", "routing_key": "video.viewed", "arguments": {} },
+    { "source": "rewind.events", "vhost": "rewind", "destination": "analytics-ingest.events", "destination_type": "queue", "routing_key": "video.deleted", "arguments": {} },
+    { "source": "rewind.events", "vhost": "rewind", "destination": "analytics-ingest.events", "destination_type": "queue", "routing_key": "canary.ping", "arguments": {} },
+    { "source": "rewind.events", "vhost": "rewind", "destination": "analytics-ingest.events", "destination_type": "queue", "routing_key": "drill.lake", "arguments": {} },
+    { "source": "rewind.dlx", "vhost": "rewind", "destination": "analytics-ingest.events.dlq", "destination_type": "queue", "routing_key": "analytics-ingest.events", "arguments": {} }
   ],
   "policies": [
     {
@@ -25,6 +32,14 @@
         "delivery-limit": 5, "delayed-retry-type": "failed", "delayed-retry-min": 1000, "delayed-retry-max": 30000,
         "dead-letter-exchange": "rewind.dlx", "dead-letter-routing-key": "video-catalog.feed-invalidation",
         "dead-letter-strategy": "at-least-once", "overflow": "reject-publish", "max-length": 100000
+      }
+    },
+    {
+      "vhost": "rewind", "name": "analytics-ingest.events", "pattern": "^analytics-ingest\\.events$", "apply-to": "quorum_queues", "priority": 0,
+      "definition": {
+        "delivery-limit": 5, "delayed-retry-type": "failed", "delayed-retry-min": 1000, "delayed-retry-max": 30000,
+        "dead-letter-exchange": "rewind.dlx", "dead-letter-routing-key": "analytics-ingest.events",
+        "dead-letter-strategy": "at-least-once", "overflow": "reject-publish", "max-length": 500000, "consumer-timeout": 1800000
       }
     },
     { "vhost": "rewind", "name": "dead-letter-queues", "pattern": "\\.dlq$", "apply-to": "quorum_queues", "priority": 10, "definition": { "max-length": 10000, "overflow": "drop-head" } },

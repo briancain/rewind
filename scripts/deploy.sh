@@ -41,7 +41,7 @@ svc_url() { echo "http://$1.$(ns "$1").svc.cluster.local:3000"; }
 NAMESPACES=$(echo "$TF_OUT" | python3 -c "import sys,json; print(' '.join(sorted(set(json.load(sys.stdin)['service_namespaces']['value'].values()))))")
 # A missing entry would make ns print nothing and helm fall back to the default namespace, so check
 # every workload this script deploys before building anything.
-for w in "${SERVICES[@]}" transcode-reconcile delete-cleanup-reconcile frontend canary valkey; do
+for w in "${SERVICES[@]}" transcode-reconcile delete-cleanup-reconcile frontend canary valkey analytics-ingest trending; do
   if [ -z "$(ns "$w" 2>/dev/null)" ]; then
     echo "✗ service_namespaces in $TF_DIR has no namespace for $w." >&2
     exit 1
@@ -70,6 +70,10 @@ COMPLETION_QUEUE_URL=$(tf "['transcode_completions_queue_url']['value']")
 CLEANUP_QUEUE_URL=$(tf "['delete_cleanup_queue_url']['value']")
 REGISTRY=$(tf "['ecr_repository_urls']['value']['identity']" | sed 's|/[^/]*$||')
 DOMAIN=$(tf "['domain']['value']")
+# The analytics lake (docs/DESIGN.md §10.20), from infra/modules/analytics.
+ANALYTICS_STREAM=$(tf "['analytics_stream_name']['value']")
+ANALYTICS_WORKGROUP=$(tf "['analytics_workgroup']['value']")
+ANALYTICS_DATABASE=$(tf "['analytics_database']['value']")
 
 # Content-CDN distribution id, read from the separate infra/cdn stack (a single global distribution).
 # deploy.sh runs BEFORE the cdn stack on a fresh bootstrap, and the env can't read the cdn stack's
@@ -373,6 +377,46 @@ helm upgrade --install canary "$ROOT/helm/canary" \
   --set endpoints.search="$(svc_url search)" \
   --set mesh.revisionTag="$MESH_TAG" \
   --set events.host="$AMQP_HOST"
+
+# --- Analytics (docs/DESIGN.md §10.20) ---
+# analytics-ingest forwards events from its RabbitMQ queue to the lake's Firehose stream; trending
+# is the same image run nightly as `service trending`, under its own service account and role.
+# Deployed last, so nothing here can hold back the services above.
+echo "▶ Building and pushing analytics-ingest..."
+ANALYTICS_REPO=$(tf "['ecr_repository_urls']['value']['analytics-ingest']")
+finch build \
+  --build-arg SERVICE_NAME=analytics-ingest \
+  -t "${ANALYTICS_REPO}:${TAG}" \
+  -f "$ROOT/docker/Dockerfile" \
+  "$ROOT"
+finch push "${ANALYTICS_REPO}:${TAG}"
+
+echo "  → analytics-ingest"
+# shellcheck disable=SC2046 # as above
+helm upgrade --install analytics-ingest "$ROOT/helm/rewind-service" \
+  -f "$ROOT/helm/values/analytics-ingest.yaml" \
+  $(mesh_args analytics-ingest) \
+  --namespace "$(ns analytics-ingest)" \
+  --set image.repository="$ANALYTICS_REPO" \
+  --set image.tag="$TAG" \
+  --set serviceAccount.roleArn="$(role_arn analytics-ingest)" \
+  --set "env[0].name=AWS_DEFAULT_REGION,env[0].value=${REGION}" \
+  --set "env[1].name=AMQP_HOST,env[1].value=${AMQP_HOST}" \
+  --set "env[2].name=AMQP_USERNAME,env[2].value=analytics-ingest" \
+  --set "env[3].name=FIREHOSE_STREAM,env[3].value=${ANALYTICS_STREAM}" \
+  --wait --timeout 300s
+
+echo "  → trending (CronJob)"
+helm upgrade --install trending "$ROOT/helm/rewind-service" \
+  -f "$ROOT/helm/values/trending.yaml" \
+  --namespace "$(ns trending)" \
+  --set image.repository="$ANALYTICS_REPO" \
+  --set image.tag="$TAG" \
+  --set serviceAccount.roleArn="$(role_arn trending)" \
+  --set "env[0].name=AWS_DEFAULT_REGION,env[0].value=${REGION}" \
+  --set "env[1].name=TABLE_PREFIX,env[1].value=${TABLE_PREFIX}" \
+  --set "env[2].name=ATHENA_WORKGROUP,env[2].value=${ANALYTICS_WORKGROUP}" \
+  --set "env[3].name=ANALYTICS_DATABASE,env[3].value=${ANALYTICS_DATABASE}"
 
 echo ""
 echo "✓ Deploy complete!"

@@ -1,0 +1,54 @@
+# Nightly trending job (docs/DESIGN.md §10.20): the analytics-ingest image run as `service trending`.
+# Ranks the last 7 days' views in the lake with one Athena query and writes this Region's item in
+# the trending table. Runs after 01:00 UTC so the previous day's last objects have landed.
+cronjob:
+  enabled: true
+  schedule: "30 1 * * *"
+  timeZone: Etc/UTC
+  args: ["trending"]
+  concurrencyPolicy: Forbid
+  restartPolicy: Never
+  backoffLimit: 2
+  startingDeadlineSeconds: 3600
+  activeDeadlineSeconds: 1800
+  # Exit code 2 means retrying can't help (bad SQL, scan cap, access denied); a node drain or
+  # consolidation doesn't count as a failure.
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes:
+          containerName: trending
+          operator: In
+          values: [2]
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
+
+podAnnotations:
+  instrumentation.opentelemetry.io/inject-java: "false"
+  instrumentation.opentelemetry.io/inject-nodejs: "false"
+  instrumentation.opentelemetry.io/inject-python: "false"
+  instrumentation.opentelemetry.io/inject-dotnet: "false"
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 128Mi
+
+# AWS_DEFAULT_REGION, TABLE_PREFIX, ATHENA_WORKGROUP and ANALYTICS_DATABASE are set at deploy time
+# (scripts/deploy.sh).
+env: []

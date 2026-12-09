@@ -20,7 +20,7 @@ use axum::{
 };
 use prometheus_client::{
     encoding::{text::encode, EncodeLabelSet},
-    metrics::{counter::Counter, family::Family, histogram::Histogram},
+    metrics::{counter::Counter, family::Family, gauge::Gauge, histogram::Histogram},
     registry::{Registry, Unit},
 };
 
@@ -70,6 +70,11 @@ struct ConsumedLabels {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct OutcomeLabels {
+    outcome: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct CacheLabels {
     operation: String,
     result: String,
@@ -85,6 +90,10 @@ struct Metrics {
     messages: DurationFamily<MessageLabels>,
     events_published: Family<PublishedLabels, Counter>,
     events_consumed: Family<ConsumedLabels, Counter>,
+    analytics_records: Family<OutcomeLabels, Counter>,
+    analytics_flush: Histogram,
+    analytics_held_age: Gauge,
+    analytics_pauses: Counter,
 }
 
 fn duration_histogram() -> Histogram {
@@ -132,6 +141,32 @@ static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         "Events delivered to a consumer, by outcome (processed, retried, malformed)",
         events_consumed.clone(),
     );
+    let analytics_records = Family::<OutcomeLabels, Counter>::default();
+    registry.register(
+        "analytics_records",
+        "analytics-ingest records by outcome (delivered, failed, malformed, requeued)",
+        analytics_records.clone(),
+    );
+    let analytics_flush = duration_histogram();
+    registry.register_with_unit(
+        "analytics_flush_duration",
+        "Time to get one batch accepted by Firehose, retries included",
+        Unit::Seconds,
+        analytics_flush.clone(),
+    );
+    let analytics_held_age = Gauge::default();
+    registry.register_with_unit(
+        "analytics_oldest_held_timestamp",
+        "When analytics-ingest received the oldest event it still holds unacknowledged, in Unix time (0 when none)",
+        Unit::Seconds,
+        analytics_held_age.clone(),
+    );
+    let analytics_pauses = Counter::default();
+    registry.register(
+        "analytics_pauses",
+        "Times analytics-ingest handed its events back and paused because Firehose kept failing",
+        analytics_pauses.clone(),
+    );
     Metrics {
         registry,
         http,
@@ -140,6 +175,10 @@ static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         messages,
         events_published,
         events_consumed,
+        analytics_records,
+        analytics_flush,
+        analytics_held_age,
+        analytics_pauses,
     }
 });
 
@@ -234,6 +273,37 @@ pub fn record_event_consumed(queue: &str, outcome: &'static str) {
             outcome: outcome.to_string(),
         })
         .inc();
+}
+
+/// Count `n` analytics-ingest records with `outcome`: `delivered` (Firehose accepted it),
+/// `failed` (a put attempt failed; it is retried), `malformed` (dead-lettered) or `requeued`
+/// (handed back to the queue unconfirmed).
+pub fn record_analytics(outcome: &'static str, n: u64) {
+    METRICS
+        .analytics_records
+        .get_or_create(&OutcomeLabels {
+            outcome: outcome.to_string(),
+        })
+        .inc_by(n);
+}
+
+/// Record how long one batch took to be accepted.
+pub fn record_analytics_flush(elapsed: Duration) {
+    METRICS.analytics_flush.observe(elapsed.as_secs_f64());
+}
+
+/// Record when the oldest event still held unacknowledged arrived (`None` when nothing is held). A
+/// time rather than an age, so the age keeps growing between updates while a batch is stuck.
+pub fn set_analytics_oldest_held_since(since: Option<std::time::SystemTime>) {
+    let secs = since
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64);
+    METRICS.analytics_held_age.set(secs);
+}
+
+/// Count one pause (events handed back after Firehose failed for too long).
+pub fn record_analytics_pause() {
+    METRICS.analytics_pauses.inc();
 }
 
 /// The registry in the OpenMetrics text format.

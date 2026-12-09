@@ -82,20 +82,35 @@ locals {
     kube-prometheus-stack    = "monitoring"
     alertmanager             = "monitoring"
     valkey                   = "cache"
+    analytics-ingest         = "data"
+    trending                 = "data"
   }
 
   # Namespaces whose pods all run an Istio sidecar (docs/DESIGN.md §10.18). monitoring stays out:
   # the Prometheus Operator's admission webhook is called by the API server, which can't do mutual
   # TLS, and node-exporter uses the host network. The canary and Prometheus pods join one by one.
-  meshed_namespaces = ["accounts", "discovery", "engagement", "media", "web", "cache"]
+  meshed_namespaces = ["accounts", "discovery", "engagement", "media", "web", "cache", "data"]
 
-  # The 11 DynamoDB tables are Global Tables owned by the region-neutral infra/data stack. Their ARNs
+  # Pod Security labels per namespace. data runs at the restricted level (docs/DESIGN.md §10.20):
+  # warn and audit always, enforce once its pods are shown to pass (data_enforce_pod_security).
+  namespace_pod_security = {
+    data = merge(
+      {
+        "pod-security.kubernetes.io/warn"  = "restricted"
+        "pod-security.kubernetes.io/audit" = "restricted"
+      },
+      var.data_enforce_pod_security ? { "pod-security.kubernetes.io/enforce" = "restricted" } : {},
+    )
+  }
+
+  # The 12 DynamoDB tables are Global Tables owned by the region-neutral infra/data stack. Their ARNs
   # are region-qualified, so this region's pods must be granted access to THIS region's replica ARNs
   # (arn:aws:dynamodb:us-east-2:...), NOT the home stack's us-west-2 ARNs. The table NAMES are
   # region-free (a Global Table shares one name), so we derive the local replica ARNs by convention.
   table_names = [
     "users", "sessions", "videos", "comments", "reactions", "video_stats",
     "comment_reactions", "view_history", "invite_codes", "verification_tokens", "transcode_jobs",
+    "trending",
   ]
   dynamodb_table_arns = {
     for t in local.table_names :
@@ -143,6 +158,7 @@ module "ecr" {
     "delete-cleanup",
     "canary",
     "frontend",
+    "analytics-ingest",
   ]
 }
 
@@ -338,6 +354,18 @@ data "aws_secretsmanager_secret" "cdn_signing" {
   name = var.cdn_signing_secret_name
 }
 
+# The analytics lake (docs/DESIGN.md §10.20): Firehose to S3 as Parquet, a Glue table with
+# partition projection, and an Athena workgroup with a scan cap.
+module "analytics" {
+  source = "../../../modules/analytics"
+
+  name             = local.name
+  iam_name         = local.regional_name
+  region           = var.region
+  page_topic_arn   = module.observability.page_topic_arn
+  ticket_topic_arn = module.observability.sns_topic_arn
+}
+
 module "irsa" {
   source = "../../../modules/irsa"
 
@@ -359,6 +387,14 @@ module "irsa" {
 
   service_namespaces   = local.service_namespaces
   alert_page_topic_arn = module.observability.page_topic_arn
+
+  analytics = {
+    firehose_stream_arn = module.analytics.stream_arn
+    bucket_arn          = module.analytics.bucket_arn
+    workgroup_arn       = module.analytics.workgroup_arn
+    glue_arns           = module.analytics.glue_arns
+    region              = var.region
+  }
 }
 
 module "observability" {
@@ -418,7 +454,8 @@ resource "kubernetes_namespace" "team" {
   for_each = toset(values(local.service_namespaces))
 
   metadata {
-    name = each.key
+    name   = each.key
+    labels = lookup(local.namespace_pod_security, each.key, null)
   }
 
   # The mesh label is set by kubernetes_labels.meshed_namespace, once the mesh exists.
@@ -524,6 +561,13 @@ module "messaging" {
       publish                = "^drill\\..+$"
       read                   = "^(drill\\..+|video-catalog\\.feed-invalidation\\.dlq)$"
       create_service_account = true
+    }
+    # Reads its own queue and forwards to the analytics lake; publishes nothing.
+    analytics-ingest = {
+      namespace       = kubernetes_namespace.team[local.service_namespaces["analytics-ingest"]].metadata[0].name
+      service_account = "analytics-ingest"
+      publish         = "^$"
+      read            = "^analytics-ingest\\.events$"
     }
   }
 

@@ -1,0 +1,10 @@
+{
+  "comment": "Columns of the analytics lake's events table, in order. Terraform builds the Glue table from this list and analytics-ingest's tests check its records carry exactly these keys (docs/DESIGN.md §10.20). Adding a column starts storing that field at once, so a new one needs the same review as any new data.",
+  "columns": [
+    { "name": "id", "type": "string" },
+    { "name": "event_type", "type": "string" },
+    { "name": "video_id", "type": "string" },
+    { "name": "region", "type": "string" },
+    { "name": "event_hour", "type": "timestamp" }
+  ]
+}

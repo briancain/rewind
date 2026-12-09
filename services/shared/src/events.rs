@@ -12,8 +12,10 @@
 //!
 //! Consumers ([`spawn_consumer`]) ack by hand. A malformed event is rejected without requeue and goes
 //! straight to the queue's dead-letter queue. A transient failure is rejected with requeue, which
-//! counts toward the queue's delivery limit (5, then dead-lettered). `basic.nack` with requeue is
-//! never used: since RabbitMQ 4.3 it doesn't count toward the limit, so a poison message would loop.
+//! counts toward the queue's delivery limit (5, then dead-lettered). These consumers never use
+//! `basic.nack` with requeue: since RabbitMQ 4.3 it doesn't count toward the limit, so a poison
+//! message would loop. analytics-ingest's batching consumer does use it, for exactly that reason,
+//! to hand back good events while Firehose is down; it rejects poison messages without requeue.
 //!
 //! Without `AMQP_HOST` (local runs, tests) the publisher drops events silently and no consumer runs.
 

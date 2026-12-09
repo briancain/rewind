@@ -17,7 +17,9 @@ spec:
     name: {{ $c }}
 ---
 # Topology comes only from these objects, so no app may declare anything (configure "^$"). Every
-# publisher writes to the one events exchange; the topic permission limits its routing keys.
+# publisher writes to the one events exchange; the topic permission limits its routing keys. A
+# client that publishes nothing gets no write at all: a topic permission of "^$" would still match
+# an empty routing key.
 apiVersion: rabbitmq.com/v1beta1
 kind: Permission
 metadata:
@@ -28,7 +30,7 @@ spec:
     name: {{ $name }}
   permissions:
     configure: "^$"
-    write: {{ printf "^%s$" ($.Values.exchange | replace "." "\\.") | quote }}
+    write: {{ if eq $u.publish "^$" }}"^$"{{ else }}{{ printf "^%s$" ($.Values.exchange | replace "." "\\.") | quote }}{{ end }}
     read: {{ $u.read | quote }}
   rabbitmqClusterReference:
     name: {{ $c }}

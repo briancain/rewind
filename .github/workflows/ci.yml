@@ -178,9 +178,10 @@ jobs:
       # scripts/lib/mesh_values.py: render every service the way a deploy would.
       - name: Render charts with the mesh
         run: |
-          export TF_OUT='{"service_namespaces":{"value":{"identity":"accounts","video-catalog":"discovery","search":"discovery","social":"engagement","upload":"media","transcode":"media","streaming":"media","delete-cleanup":"media","frontend":"web","canary":"monitoring","kube-prometheus-stack":"monitoring"}},"public_subnet_cidrs":{"value":["10.0.1.0/24"]}}'
-          for svc in identity video-catalog upload transcode streaming social search delete-cleanup frontend; do
+          export TF_OUT='{"service_namespaces":{"value":{"identity":"accounts","video-catalog":"discovery","search":"discovery","social":"engagement","upload":"media","transcode":"media","streaming":"media","delete-cleanup":"media","frontend":"web","canary":"monitoring","kube-prometheus-stack":"monitoring","analytics-ingest":"data","trending":"data"}},"public_subnet_cidrs":{"value":["10.0.1.0/24"]}}'
+          for svc in identity video-catalog upload transcode streaming social search delete-cleanup frontend analytics-ingest; do
             python3 scripts/lib/mesh_values.py "$svc" > "/tmp/mesh-$svc.json"
             helm template "$svc" helm/rewind-service -f "helm/values/$svc.yaml" -f "/tmp/mesh-$svc.json" > /dev/null
           done
           helm template canary helm/canary --set mesh.revisionTag=ci > /dev/null
+          helm template trending helm/rewind-service -f helm/values/trending.yaml > /dev/null
