@@ -4,3 +4,9 @@ container:
 # Present a service account token to identity when checking sessions.
 identityToken:
   enabled: true
+
+# RabbitMQ password for this service's own broker user, written by Terraform (infra/modules/messaging).
+secretEnv:
+  - name: AMQP_PASSWORD
+    secretName: social-rabbitmq-credentials
+    key: password

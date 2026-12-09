@@ -47,11 +47,12 @@ cd "$ROOT"
 # see this shell's environment). Other lines in .env are kept. Recreating the container makes
 # Valkey take the new password.
 VALKEY_PASSWORD=$(openssl rand -hex 24)
+RABBITMQ_PASSWORD=$(openssl rand -hex 24)
 touch "$ROOT/.env"
-(umask 077 && { grep -v '^VALKEY_PASSWORD=' "$ROOT/.env" || true; printf 'VALKEY_PASSWORD=%s\n' "$VALKEY_PASSWORD"; } > "$ROOT/.env.tmp")
+(umask 077 && { grep -vE '^(VALKEY|RABBITMQ)_PASSWORD=' "$ROOT/.env" || true; printf 'VALKEY_PASSWORD=%s\nRABBITMQ_PASSWORD=%s\n' "$VALKEY_PASSWORD" "$RABBITMQ_PASSWORD"; } > "$ROOT/.env.tmp")
 mv "$ROOT/.env.tmp" "$ROOT/.env"
 finch compose up -d dynamodb-local localstack opensearch > /dev/null 2>&1
-finch compose up -d --force-recreate valkey > /dev/null 2>&1
+finch compose up -d --force-recreate valkey rabbitmq > /dev/null 2>&1
 echo -e "${GREEN}  ✓ Containers up${NC}"
 
 # --- Step 2: Wait for readiness ---
@@ -62,6 +63,11 @@ wait_for_port 9200 "OpenSearch" && echo -e "${GREEN}  ✓ OpenSearch ready${NC}"
 # Valkey speaks its own protocol, so check the port rather than an HTTP response.
 for i in $(seq 1 30); do (exec 3<>/dev/tcp/127.0.0.1/6379) 2>/dev/null && break; sleep 1; done
 echo -e "${GREEN}  ✓ Valkey ready${NC}"
+# The same exchanges, queues and policies as the cluster (helm/messaging), on the local broker.
+for i in $(seq 1 60); do finch compose exec -T rabbitmq rabbitmq-diagnostics -q check_running > /dev/null 2>&1 && break; sleep 1; done
+finch cp "$ROOT/docker/rabbitmq/definitions.json" "$(finch compose ps -q rabbitmq):/tmp/definitions.json" > /dev/null
+finch compose exec -T rabbitmq rabbitmqctl -q import_definitions /tmp/definitions.json > /dev/null
+echo -e "${GREEN}  ✓ RabbitMQ ready${NC}"
 
 # --- Step 3: Create tables/buckets/queues ---
 echo -e "${WHITE}▶ Running local-setup...${NC}"
@@ -80,6 +86,7 @@ BIN="$ROOT/services/target/debug"
 AWS="AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_DEFAULT_REGION=us-west-2"
 DDB="DYNAMODB_ENDPOINT=http://localhost:8000"
 CACHE="VALKEY_HOST=127.0.0.1 VALKEY_PASSWORD=$VALKEY_PASSWORD"
+EVENTS="AMQP_HOST=127.0.0.1 AMQP_USERNAME=rewind AMQP_PASSWORD=$RABBITMQ_PASSWORD"
 # Services check sessions with identity. Outside a cluster there is no service account token, so
 # they send none and identity runs with its local-only opt-in.
 CALLER="IDENTITY_URL=http://localhost:8080 IDENTITY_TOKEN_FILE="
@@ -96,17 +103,17 @@ PREFIX_TRANSCODE=$(printf '\033[0;37m[transcode]\033[0m ')
 
 env PORT=8080 $DDB $CACHE INTROSPECT_ALLOW_UNAUTHENTICATED_CALLERS=1 DISABLE_SES=1 $AWS "$BIN/identity" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_IDENTITY" "$line"; done &
 PIDS+=($!)
-env PORT=8081 $DDB $CACHE $CALLER SOCIAL_URL=http://localhost:8084 $AWS "$BIN/video-catalog" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_CATALOG" "$line"; done &
+env PORT=8081 $DDB $CACHE $EVENTS $CALLER SOCIAL_URL=http://localhost:8084 $AWS "$BIN/video-catalog" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_CATALOG" "$line"; done &
 PIDS+=($!)
 env PORT=8082 $DDB $S3 $SQS $CALLER $AWS "$BIN/upload" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_UPLOAD" "$line"; done &
 PIDS+=($!)
 env PORT=8083 $DDB $S3 $CALLER $AWS "$BIN/streaming" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_STREAM" "$line"; done &
 PIDS+=($!)
-env PORT=8084 $DDB $CALLER $AWS "$BIN/social" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_SOCIAL" "$line"; done &
+env PORT=8084 $DDB $EVENTS $CALLER $AWS "$BIN/social" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_SOCIAL" "$line"; done &
 PIDS+=($!)
 env PORT=8085 OPENSEARCH_ENDPOINT=http://localhost:9200 "$BIN/search" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_SEARCH" "$line"; done &
 PIDS+=($!)
-env PORT=8086 $DDB $S3 $SQS DISABLE_MEDIACONVERT=1 SEARCH_ENDPOINT=http://localhost:8085 $AWS "$BIN/transcode" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_TRANSCODE" "$line"; done &
+env PORT=8086 $DDB $S3 $SQS $EVENTS DISABLE_MEDIACONVERT=1 SEARCH_ENDPOINT=http://localhost:8085 $AWS "$BIN/transcode" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_TRANSCODE" "$line"; done &
 PIDS+=($!)
 
 # Wait for all services

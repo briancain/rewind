@@ -77,6 +77,18 @@ spec:
                   value: {{ $.Values.config.verifyCascade | quote }}
                 - name: CANARY_EMIT_METRICS
                   value: {{ $.Values.config.emitMetrics | quote }}
+                {{- with $.Values.events.host }}
+                # RabbitMQ, for the event checks (shallow: a ping; deep: the run's own events).
+                - name: AMQP_HOST
+                  value: {{ . | quote }}
+                - name: AMQP_USERNAME
+                  value: canary
+                - name: AMQP_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $.Values.events.credentialsSecret }}
+                      key: password
+                {{- end }}
                 {{- range $svc, $url := $.Values.endpoints }}
                 - name: {{ printf "CANARY_%s_URL" (upper $svc) }}
                   value: {{ $url | quote }}

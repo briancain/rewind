@@ -43,6 +43,12 @@ pub async fn add_comment(
 ) -> Result<(StatusCode, Json<crate::models::Comment>), AppError> {
     let user_id = state.auth.authenticate(&headers).await?;
     let comment = repo::add_comment(&state.db, &video_id, &user_id, &req.text).await?;
+    // Ids only: never the author or the text.
+    state.events.emit(
+        shared::events::COMMENT_CREATED,
+        format!("comment.created:{}", comment.comment_id),
+        serde_json::json!({ "video_id": video_id, "comment_id": comment.comment_id }),
+    );
     Ok((StatusCode::CREATED, Json(comment)))
 }
 
@@ -58,7 +64,13 @@ pub async fn record_view(
     State(state): State<AppState>,
     Path(video_id): Path<String>,
 ) -> StatusCode {
-    let _ = repo::increment_views(&state.db, &video_id).await;
+    if repo::increment_views(&state.db, &video_id).await.is_ok() {
+        state.events.emit(
+            shared::events::VIDEO_VIEWED,
+            uuid::Uuid::new_v4().to_string(),
+            serde_json::json!({ "video_id": video_id }),
+        );
+    }
     StatusCode::NO_CONTENT
 }
 

@@ -16,4 +16,6 @@ pub struct AppState {
     /// SQS queue carrying MediaConvert completion events (EventBridge → SQS). When `None` (local
     /// dev), the completion consumer is not started.
     pub completion_queue_url: Option<String>,
+    /// Publishes `video.published` (best effort).
+    pub events: shared::events::Publisher,
 }

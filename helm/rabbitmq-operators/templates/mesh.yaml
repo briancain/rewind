@@ -1,0 +1,21 @@
+# Both operators run a sidecar so their calls to RabbitMQ's management API carry a mesh identity
+# (messaging admits them by service account). Nothing calls into this namespace over the mesh: the
+# API server reaches the webhooks on 9443, which skips the sidecar (operators.yaml), and kubelet
+# probes go through the proxy's agent.
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: default
+spec:
+  mtls:
+    mode: {{ .Values.mtlsMode }}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: allow-nothing
+  {{- if .Values.dryRun }}
+  annotations:
+    istio.io/dry-run: "true"
+  {{- end }}
+spec: {}

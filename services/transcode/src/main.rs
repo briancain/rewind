@@ -39,6 +39,8 @@ async fn main() {
         std::env::var("CDN_BASE_URL").unwrap_or_else(|_| "http://localhost:8083".to_string());
 
     let completion_queue_url = std::env::var("COMPLETION_QUEUE_URL").ok();
+    let shutdown = shared::server::Shutdown::listen();
+    let events = shared::events::Publisher::from_env("transcode");
 
     let state = AppState {
         db,
@@ -50,6 +52,7 @@ async fn main() {
         mediaconvert_role,
         cdn_base_url,
         completion_queue_url,
+        events: events.clone(),
     };
 
     // Health server (liveness). The SQS consumers run as background tasks.
@@ -64,7 +67,14 @@ async fn main() {
         tokio::spawn(async move { transcode::completion::run(completion_state).await });
     }
 
-    axum::serve(listener, health_app).await.unwrap();
+    axum::serve(listener, health_app)
+        .with_graceful_shutdown(shutdown.http())
+        .await
+        .unwrap();
+    // The SQS loops have no stop signal: give an in-flight job time to finish (a cut-short one is
+    // redelivered after its visibility timeout), then publish what is buffered.
+    tokio::time::sleep(shared::server::WORKER_GRACE).await;
+    events.shutdown().await;
 }
 
 /// One-off reconcile sweep entrypoint (`transcode reconcile`). Builds the DynamoDB + CloudWatch

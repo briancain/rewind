@@ -12,3 +12,9 @@ resources:
 env:
   - name: DISABLE_MEDIACONVERT
     value: "1"
+
+# RabbitMQ password for this service's own broker user, written by Terraform (infra/modules/messaging).
+secretEnv:
+  - name: AMQP_PASSWORD
+    secretName: transcode-rabbitmq-credentials
+    key: password

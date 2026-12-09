@@ -1,0 +1,91 @@
+{{- $c := .Values.cluster }}
+apiVersion: rabbitmq.com/v1beta1
+kind: RabbitmqCluster
+metadata:
+  name: {{ $c.name }}
+  annotations:
+    # Uninstalling or replacing this release must never delete the cluster and its volumes.
+    helm.sh/resource-policy: keep
+spec:
+  replicas: {{ $c.replicas }}
+  image: {{ $c.image }}
+  resources: {{- toYaml $c.resources | nindent 4 }}
+  persistence:
+    storageClassName: {{ $c.storageClass }}
+    storage: {{ $c.storage }}
+  # Feature flags turn on with each upgrade instead of needing a manual step.
+  autoEnableAllFeatureFlags: true
+  rabbitmq:
+    # Never set auth_mechanisms or default_user/default_pass here: the first stops the operator
+    # turning off anonymous login, the second puts a password into this object.
+    additionalConfig: |
+      default_queue_type = quorum
+      anonymous_login_user = none
+      max_message_size = 131072
+      disk_free_limit.relative = 1.0
+      collect_statistics_interval = 10000
+      # The default 512 MB quorum queue write-ahead log wants about 3 times its size in memory.
+      raft.wal_max_size_bytes = 64000000
+      # Stream replicas copy data from the writer over these ports. Kept to a small range so they
+      # can be listed on the mesh Service below (the default is 6000-6500).
+      stream.replication.port_range.min = {{ .Values.streamReplicationPorts.min }}
+      stream.replication.port_range.max = {{ .Values.streamReplicationPorts.max }}
+  override:
+    statefulSet:
+      spec:
+        template:
+          metadata:
+            # The CloudWatch add-on injects OpenTelemetry agents for Java, Node.js, Python and .NET
+            # into every pod; none applies to Erlang, and the Java one has no securityContext, which
+            # the restricted Pod Security level refuses.
+            annotations:
+              instrumentation.opentelemetry.io/inject-java: "false"
+              instrumentation.opentelemetry.io/inject-nodejs: "false"
+              instrumentation.opentelemetry.io/inject-python: "false"
+              instrumentation.opentelemetry.io/inject-dotnet: "false"
+          spec:
+            containers: []
+            nodeSelector:
+              kubernetes.io/arch: arm64
+            # One node per zone. minDomains counts zones without a node yet, so the third pod
+            # waits for (and makes Auto Mode add) a node in the third zone.
+            topologySpreadConstraints:
+              - maxSkew: 1
+                minDomains: 3
+                topologyKey: topology.kubernetes.io/zone
+                whenUnsatisfiable: DoNotSchedule
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: {{ $c.name }}
+---
+# Nodes also connect to each other's pod addresses on ports the operator's headless Service
+# doesn't list: stream replication and the CLI tools' Erlang distribution (the preStop drain,
+# rabbitmqctl). Istio sends traffic to a pod address with mutual TLS only on ports some Service
+# declares, so without this it leaves as plaintext and STRICT refuses it. Never used for routing.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $c.name }}-mesh-ports
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: {{ $c.name }}
+  ports:
+    {{- range $p := untilStep (int .Values.streamReplicationPorts.min) (int (add1 .Values.streamReplicationPorts.max)) 1 }}
+    - {name: tcp-stream-{{ $p }}, port: {{ $p }}, appProtocol: tcp}
+    {{- end }}
+    {{- range $p := untilStep 35672 35683 1 }}
+    - {name: tcp-cli-{{ $p }}, port: {{ $p }}, appProtocol: tcp}
+    {{- end }}
+---
+# The operator creates none. Quorum queues keep working with one of three nodes down.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $c.name }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $c.name }}

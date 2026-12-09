@@ -30,11 +30,12 @@ pub async fn seed_invite_code(db: &DynamoClient, code: &str) -> Result<(), Strin
         .map_err(|e| format!("seed invite code: {e}"))
 }
 
-/// Seed the per-run video as **published + unlisted** with a `manifest_url`, owned by `owner_id`.
+/// Seed the per-run video as a **draft + unlisted** with a `manifest_url`, owned by `owner_id`. The
+/// run then publishes it through catalog's own status call, which is what emits `video.published`.
 /// Unlisted ⇒ it never appears in the public feed or the search index, so it doesn't pollute the
 /// live demo; the `manifest_url` makes the streaming service return a URL (it echoes the manifest
 /// for unlisted videos, so no real transcode is needed). `channel_id == owner_id` is required for
-/// the catalog `DELETE /videos` owner check to pass.
+/// catalog's owner checks (status, delete) to pass.
 pub async fn seed_unlisted_video(
     db: &DynamoClient,
     video_id: &str,
@@ -56,7 +57,7 @@ pub async fn seed_unlisted_video(
         "tags".to_string(),
         AttributeValue::L(vec![s("canary"), s("automated")]),
     );
-    item.insert("status".to_string(), s(VideoStatus::Published.as_str()));
+    item.insert("status".to_string(), s(VideoStatus::Draft.as_str()));
     item.insert("visibility".to_string(), s(Visibility::Unlisted.as_str()));
     item.insert("manifest_url".to_string(), s(manifest_url));
     item.insert("created_at".to_string(), s(&now));

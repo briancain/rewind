@@ -1,4 +1,4 @@
-//! Canary entrypoint. Dispatches on argv (`shallow` | `deep` | `setup`), mirroring how the search
+//! Canary entrypoint. Dispatches on argv (`shallow` | `deep` | `setup` | `drill <name>`), mirroring how the search
 //! service dispatches `reindex`. The container `CMD` is `service`, so the CronJob/Job passes the
 //! subcommand as an arg (e.g. `["service", "deep"]`). Exits non-zero when the run fails, so a
 //! Kubernetes Job/CronJob is marked failed and the CloudWatch failure alarm fires.
@@ -16,6 +16,11 @@ async fn main() {
     let mode = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "shallow".to_string());
+    // RabbitMQ drills need only the broker settings, not the canary's endpoints.
+    if mode == "drill" {
+        let name = std::env::args().nth(2).unwrap_or_default();
+        std::process::exit(canary::drill::run(&name).await);
+    }
     let cfg = match CanaryConfig::from_env() {
         Ok(c) => c,
         Err(e) => {
@@ -61,7 +66,7 @@ async fn main() {
             }
         }
         other => {
-            tracing::error!(mode = %other, "unknown mode (expected: shallow | deep | setup)");
+            tracing::error!(mode = %other, "unknown mode (expected: shallow | deep | setup | drill <name>)");
             std::process::exit(2);
         }
     }

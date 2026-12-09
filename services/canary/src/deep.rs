@@ -2,15 +2,19 @@
 //!
 //! 1. **Auth path (ephemeral user):** seed a one-time invite → register → login → `GET /me`, then
 //!    delete the user at the end. Validates signup/login each run without accumulating accounts.
-//! 2. **Content + social path:** seed a per-run **published + unlisted** video owned by `owner`
-//!    (unlisted ⇒ no feed/search pollution, no transcode wait) → `viewer` fetches it, streams,
-//!    comments, likes the video, likes the comment, records a view + history → assert stats.
+//! 2. **Content + social path:** seed a per-run **draft + unlisted** video owned by `owner`
+//!    (unlisted ⇒ no feed/search pollution, no transcode wait), `owner` publishes it → `viewer`
+//!    fetches it, streams, comments, likes the video, likes the comment, records a view + history →
+//!    assert stats.
 //! 3. **Upload ownership:** `viewer` tries to start and to complete an upload into `owner`'s video
 //!    and must get 403; `owner` starting one must succeed. The owner's upload is never completed,
 //!    so nothing is transcoded; the raw bucket aborts incomplete uploads after 7 days.
 //! 4. **Teardown = the real cascade-delete:** `owner` calls `DELETE /videos/{id}` (the product's own
 //!    soft-delete), then the canary polls until every dependent resource is gone. If anything
 //!    lingers past the timeout the canary fails — exactly the signal that the cascade regressed.
+//!
+//! 5. **Events (when RabbitMQ is configured):** the run's own `video.published`, `comment.created`,
+//!    `video.viewed` and `video.deleted` must each reach the `rewind.events.log` stream.
 //!
 //! The canary relies *only* on the product's deletion workflow and never hand-deletes its data, so
 //! it doubles as the cascade's continuous validator. The cascade verification is gated by
@@ -78,7 +82,19 @@ pub async fn run(
     let run_id = short_id();
     let ephemeral = run_ephemeral_auth(client, db, cfg, &run_id, &mut report).await;
 
-    // --- Content + social path on a per-run unlisted video. ---
+    // --- Content + social path on a per-run unlisted video. The event log is read from before the
+    // first write, so it sees exactly what this run publishes. ---
+    let event_log = match &cfg.events {
+        Some(events) => {
+            step(
+                &mut report,
+                "events-open",
+                crate::events::EventLog::open(events),
+            )
+            .await
+        }
+        None => None,
+    };
     let video_id = Uuid::new_v4().to_string();
     let manifest_url = cfg.manifest_url(&video_id);
     let title = format!("Canary Deep {run_id}");
@@ -90,6 +106,21 @@ pub async fn run(
     )
     .await
     .is_some();
+
+    let seeded = seeded
+        && step(&mut report, "publish-video", async {
+            let url = format!("{}/videos/{video_id}/status", client.endpoints.catalog);
+            let resp = client
+                .patch(
+                    &url,
+                    Some(&owner_auth.token),
+                    Some(json!({"status": "published"})),
+                )
+                .await?;
+            expect_status(resp.status, 204, "catalog publish video")
+        })
+        .await
+        .is_some();
 
     if seeded {
         run_social_journey(client, cfg, &video_id, &viewer_auth.token, &mut report).await;
@@ -113,6 +144,25 @@ pub async fn run(
             &mut report,
         )
         .await;
+
+        if let Some(log) = &event_log {
+            for event_type in [
+                shared::events::VIDEO_PUBLISHED,
+                shared::events::COMMENT_CREATED,
+                shared::events::VIDEO_VIEWED,
+                shared::events::VIDEO_DELETED,
+            ] {
+                step(&mut report, &format!("event:{event_type}"), async {
+                    log.wait_for(event_type, |e| e.video_id() == Some(video_id.as_str()))
+                        .await
+                        .map(|_| ())
+                })
+                .await;
+            }
+        }
+    }
+    if let Some(log) = event_log {
+        log.close().await;
     }
 
     // --- Best-effort ephemeral-user cleanup (runs regardless of earlier outcomes). ---

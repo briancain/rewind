@@ -1,0 +1,50 @@
+{{- $c := .Values.cluster.name }}
+{{- range $name, $u := .Values.clients }}
+---
+# The password comes from the Secret Terraform writes (importCredentialsSecret); the operator
+# watches it, so a new password reaches RabbitMQ on the next apply. No tags: no management access.
+apiVersion: rabbitmq.com/v1beta1
+kind: User
+metadata:
+  name: {{ $name }}
+spec:
+  importCredentialsSecret:
+    name: {{ $name }}-rabbitmq-credentials
+  limits:
+    connections: 10
+    channels: 20
+  rabbitmqClusterReference:
+    name: {{ $c }}
+---
+# Topology comes only from these objects, so no app may declare anything (configure "^$"). Every
+# publisher writes to the one events exchange; the topic permission limits its routing keys.
+apiVersion: rabbitmq.com/v1beta1
+kind: Permission
+metadata:
+  name: {{ $name }}
+spec:
+  vhost: {{ $.Values.vhost }}
+  userReference:
+    name: {{ $name }}
+  permissions:
+    configure: "^$"
+    write: {{ printf "^%s$" ($.Values.exchange | replace "." "\\.") | quote }}
+    read: {{ $u.read | quote }}
+  rabbitmqClusterReference:
+    name: {{ $c }}
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: TopicPermission
+metadata:
+  name: {{ $name }}
+spec:
+  vhost: {{ $.Values.vhost }}
+  userReference:
+    name: {{ $name }}
+  permissions:
+    exchange: {{ $.Values.exchange }}
+    write: {{ $u.publish | quote }}
+    read: "^$"
+  rabbitmqClusterReference:
+    name: {{ $c }}
+{{- end }}

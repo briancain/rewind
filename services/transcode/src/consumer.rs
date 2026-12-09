@@ -144,7 +144,7 @@ async fn process_job(state: &AppState, job: &TranscodeJob) -> Result<(), AppErro
     // Get video duration with ffprobe
     let duration = get_video_duration(state, job).await;
 
-    repo::update_video_status(
+    let changed = repo::update_video_status(
         &state.db,
         &job.video_id,
         VideoStatus::Published,
@@ -154,6 +154,9 @@ async fn process_job(state: &AppState, job: &TranscodeJob) -> Result<(), AppErro
         duration,
     )
     .await?;
+    if changed {
+        crate::events::published(state, &job.video_id);
+    }
 
     // Index in search if SEARCH_ENDPOINT is set (local dev only; prod uses DDB Streams)
     if let Ok(search_url) = std::env::var("SEARCH_ENDPOINT") {

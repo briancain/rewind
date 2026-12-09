@@ -12,9 +12,12 @@ async fn main() {
 
     let db = shared::dynamo::create_client(&config).await;
     social::warm_up(&db).await;
+    let shutdown = shared::server::Shutdown::listen();
+    let events = shared::events::Publisher::from_env("social");
     let state = AppState {
         auth: shared::auth::AuthClient::from_env(),
         db,
+        events: events.clone(),
     };
 
     let app = Router::new()
@@ -51,7 +54,11 @@ async fn main() {
     let app = shared::middleware::with_logging(app);
 
     let listener = shared::server::listen(&config).await;
-    axum::serve(listener, app).await.unwrap();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown.http())
+        .await
+        .unwrap();
+    events.shutdown().await;
 }
 
 #[cfg(test)]

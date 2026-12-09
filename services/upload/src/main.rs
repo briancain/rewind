@@ -37,5 +37,8 @@ async fn main() {
     let app = shared::middleware::with_logging(app);
 
     let listener = shared::server::listen(&config).await;
-    axum::serve(listener, app).await.unwrap();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shared::server::Shutdown::listen().http())
+        .await
+        .unwrap();
 }

@@ -52,6 +52,17 @@ jobs:
           echo "VALKEY_PASSWORD=$VALKEY_PASSWORD" >> "$GITHUB_ENV"
           docker run -d --name valkey -p 127.0.0.1:6379:6379 valkey/valkey:9.2.1 \
             valkey-server --requirepass "$VALKEY_PASSWORD"
+      # The events tests (services/shared/tests/events_test.rs) declare their own queues on the
+      # default vhost; the password is made up per run, never stored.
+      - name: Start RabbitMQ
+        run: |
+          RABBITMQ_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$RABBITMQ_PASSWORD"
+          echo "AMQP_PASSWORD=$RABBITMQ_PASSWORD" >> "$GITHUB_ENV"
+          docker run -d --name rabbitmq -p 127.0.0.1:5672:5672 \
+            -e RABBITMQ_DEFAULT_USER=rewind -e RABBITMQ_DEFAULT_PASS="$RABBITMQ_PASSWORD" \
+            rabbitmq:4.4.1-management
+          for i in $(seq 1 60); do docker exec rabbitmq rabbitmq-diagnostics -q check_running && break; sleep 2; done
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
@@ -77,6 +88,9 @@ jobs:
           AWS_ACCESS_KEY_ID: test
           AWS_SECRET_ACCESS_KEY: test
           AWS_DEFAULT_REGION: us-west-2
+          AMQP_HOST: 127.0.0.1
+          AMQP_USERNAME: rewind
+          AMQP_VHOST: /
 
   frontend:
     name: Frontend (lint + test)
@@ -149,6 +163,8 @@ jobs:
           helm lint helm/mesh-policy
           helm lint helm/mesh-tag --set revision=ci
           helm lint helm/cache-mesh
+          helm lint helm/rabbitmq-operators
+          helm lint helm/messaging
       - name: Render charts
         run: |
           helm template rewind-service helm/rewind-service > /dev/null
@@ -156,6 +172,8 @@ jobs:
           helm template mesh-policy helm/mesh-policy --set 'namespaces={a,b}' > /dev/null
           helm template mesh-tag helm/mesh-tag --set revision=ci > /dev/null
           helm template cache-mesh helm/cache-mesh --set 'clients={a/x}' > /dev/null
+          helm template rabbitmq-operators helm/rabbitmq-operators > /dev/null
+          helm template messaging helm/messaging --set 'clients.a.namespace=x,clients.a.serviceAccount=a,clients.a.publish=^a$,clients.a.read=^$' > /dev/null
       # The mesh objects render only with mesh.enabled, which deploy.sh sets from
       # scripts/lib/mesh_values.py: render every service the way a deploy would.
       - name: Render charts with the mesh

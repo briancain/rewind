@@ -57,6 +57,19 @@ struct ClientLabels {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct PublishedLabels {
+    /// The event type, which is also its routing key (`video.published`).
+    event_type: String,
+    outcome: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct ConsumedLabels {
+    queue: String,
+    outcome: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct CacheLabels {
     operation: String,
     result: String,
@@ -70,6 +83,8 @@ struct Metrics {
     client: DurationFamily<ClientLabels>,
     cache: Family<CacheLabels, Counter>,
     messages: DurationFamily<MessageLabels>,
+    events_published: Family<PublishedLabels, Counter>,
+    events_consumed: Family<ConsumedLabels, Counter>,
 }
 
 fn duration_histogram() -> Histogram {
@@ -105,12 +120,26 @@ static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         Unit::Seconds,
         messages.clone(),
     );
+    let events_published = Family::<PublishedLabels, Counter>::default();
+    registry.register(
+        "events_published",
+        "Events handed to the publisher, by outcome (confirmed, or why it was lost)",
+        events_published.clone(),
+    );
+    let events_consumed = Family::<ConsumedLabels, Counter>::default();
+    registry.register(
+        "events_consumed",
+        "Events delivered to a consumer, by outcome (processed, retried, malformed)",
+        events_consumed.clone(),
+    );
     Metrics {
         registry,
         http,
         client,
         cache,
         messages,
+        events_published,
+        events_consumed,
     }
 });
 
@@ -183,6 +212,28 @@ pub fn record_message(queue: &'static str, error_type: Option<&'static str>, ela
             error_type: error_type.unwrap_or_default().to_string(),
         })
         .observe(elapsed.as_secs_f64());
+}
+
+/// Count one event's publish outcome: `confirmed`, or why it was lost (see `shared::events`).
+pub fn record_event_published(event_type: &str, outcome: &'static str) {
+    METRICS
+        .events_published
+        .get_or_create(&PublishedLabels {
+            event_type: event_type.to_string(),
+            outcome: outcome.to_string(),
+        })
+        .inc();
+}
+
+/// Count one delivery's outcome on `queue`: `processed`, `retried` or `malformed`.
+pub fn record_event_consumed(queue: &str, outcome: &'static str) {
+    METRICS
+        .events_consumed
+        .get_or_create(&ConsumedLabels {
+            queue: queue.to_string(),
+            outcome: outcome.to_string(),
+        })
+        .inc();
 }
 
 /// The registry in the OpenMetrics text format.

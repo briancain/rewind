@@ -102,3 +102,21 @@ variable "mesh_authorization_dry_run" {
   type        = bool
   default     = false
 }
+
+variable "messaging_mtls_mode" {
+  description = "Mutual TLS mode for the messaging and rabbitmq-system namespaces. PERMISSIVE only while their pods join the mesh."
+  type        = string
+  default     = "STRICT"
+}
+
+variable "messaging_authorization_dry_run" {
+  description = "Log, but don't enforce, the messaging and rabbitmq-system authorization policies (while a rollout is checked)."
+  type        = bool
+  default     = false
+}
+
+variable "messaging_enforce_pod_security" {
+  description = "Enforce the restricted Pod Security level in messaging and rabbitmq-system (warn and audit only while checking)."
+  type        = bool
+  default     = true
+}

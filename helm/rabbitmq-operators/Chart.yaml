@@ -1,0 +1,6 @@
+apiVersion: v2
+name: rabbitmq-operators
+description: The RabbitMQ Cluster Operator and Messaging Topology Operator, vendored from their release manifests, with their namespace's Istio policy
+type: application
+version: 0.1.0
+appVersion: "cluster-operator 2.23.3, messaging-topology-operator 1.20.6"

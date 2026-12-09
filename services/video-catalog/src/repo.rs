@@ -1,5 +1,8 @@
 use crate::models::VideoStatus;
-use aws_sdk_dynamodb::{types::AttributeValue, Client};
+use aws_sdk_dynamodb::{
+    types::{AttributeValue, ReturnValue},
+    Client,
+};
 use shared::error::AppError;
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -173,25 +176,35 @@ pub async fn update_video(
     Ok(())
 }
 
+/// Set a video's status. Returns the status it had before, so the caller can tell a real change
+/// from a repeat of the same one.
 pub async fn update_status(
     db: &Client,
     video_id: &str,
     status: VideoStatus,
-) -> Result<(), AppError> {
+) -> Result<Option<String>, AppError> {
     let now = chrono::Utc::now().to_rfc3339();
 
-    db.update_item()
+    let out = db
+        .update_item()
         .table_name(shared::tables::table("videos"))
         .key("video_id", AttributeValue::S(video_id.to_string()))
         .update_expression("SET #s = :status, updated_at = :now")
         .expression_attribute_names("#s", "status")
         .expression_attribute_values(":status", AttributeValue::S(status.as_str().to_string()))
         .expression_attribute_values(":now", AttributeValue::S(now))
+        .return_values(ReturnValue::UpdatedOld)
         .send()
         .await
         .map_err(AppError::internal)?;
 
-    Ok(())
+    Ok(previous_status(out.attributes()))
+}
+
+fn previous_status(old: Option<&HashMap<String, AttributeValue>>) -> Option<String> {
+    old.and_then(|a| a.get("status"))
+        .and_then(|v| v.as_s().ok())
+        .cloned()
 }
 
 pub async fn get_published_video_ids(db: &Client) -> Result<Vec<String>, AppError> {
@@ -288,7 +301,8 @@ fn parse_video(item: &HashMap<String, AttributeValue>) -> Video {
 /// the dependent data) and makes the video non-indexable so search drops it; a TTL/finalizer later
 /// removes the tombstone. Soft-delete also keeps deletes resurrection-safe under multi-region Global
 /// Tables.
-pub async fn delete_video(db: &Client, video_id: &str) -> Result<(), AppError> {
+/// Soft-delete a video. Returns its status before the delete (`deleted` if it already was).
+pub async fn delete_video(db: &Client, video_id: &str) -> Result<Option<String>, AppError> {
     let now = chrono::Utc::now();
     let now_rfc = now.to_rfc3339();
     // `purge_at` (epoch seconds) is the DynamoDB TTL attribute that hard-deletes this tombstone after
@@ -299,7 +313,8 @@ pub async fn delete_video(db: &Client, video_id: &str) -> Result<(), AppError> {
     // after cleanup; the 24h grace also gives an audit/undo window.
     const TOMBSTONE_GRACE_SECS: i64 = 86_400; // 24h
     let purge_at = now.timestamp() + TOMBSTONE_GRACE_SECS;
-    db.update_item()
+    let out = db
+        .update_item()
         .table_name(shared::tables::table("videos"))
         .key("video_id", AttributeValue::S(video_id.to_string()))
         .update_expression(
@@ -312,8 +327,9 @@ pub async fn delete_video(db: &Client, video_id: &str) -> Result<(), AppError> {
         )
         .expression_attribute_values(":now", AttributeValue::S(now_rfc))
         .expression_attribute_values(":purge", AttributeValue::N(purge_at.to_string()))
+        .return_values(ReturnValue::UpdatedOld)
         .send()
         .await
         .map_err(AppError::internal)?;
-    Ok(())
+    Ok(previous_status(out.attributes()))
 }

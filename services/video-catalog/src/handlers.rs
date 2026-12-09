@@ -121,7 +121,20 @@ pub async fn update_status(
         _ => return Err(AppError::BadRequest("invalid status".to_string())),
     };
 
-    repo::update_status(&state.db, &video_id, status).await?;
+    let previous = repo::update_status(&state.db, &video_id, status).await?;
+    // Only a real change publishes, so a repeated call emits nothing.
+    if status == VideoStatus::Published
+        && previous.as_deref() != Some(VideoStatus::Published.as_str())
+    {
+        state.events.emit(
+            shared::events::VIDEO_PUBLISHED,
+            format!(
+                "video.published:{video_id}:{}",
+                chrono::Utc::now().timestamp_millis()
+            ),
+            serde_json::json!({ "video_id": video_id }),
+        );
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -162,6 +175,13 @@ pub async fn delete_video(
     if video.channel_id != user_id {
         return Err(AppError::Forbidden("not your video".to_string()));
     }
-    repo::delete_video(&state.db, &video_id).await?;
+    let previous = repo::delete_video(&state.db, &video_id).await?;
+    if previous.as_deref() != Some(VideoStatus::Deleted.as_str()) {
+        state.events.emit(
+            shared::events::VIDEO_DELETED,
+            format!("video.deleted:{video_id}"),
+            serde_json::json!({ "video_id": video_id }),
+        );
+    }
     Ok(StatusCode::NO_CONTENT)
 }

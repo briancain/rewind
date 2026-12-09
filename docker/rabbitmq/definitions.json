@@ -1,0 +1,33 @@
+{
+  "vhosts": [{ "name": "rewind", "default_queue_type": "quorum" }],
+  "permissions": [
+    { "user": "rewind", "vhost": "rewind", "configure": ".*", "write": ".*", "read": ".*" }
+  ],
+  "exchanges": [
+    { "name": "rewind.events", "vhost": "rewind", "type": "topic", "durable": true, "auto_delete": false, "internal": false, "arguments": {} },
+    { "name": "rewind.dlx", "vhost": "rewind", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {} }
+  ],
+  "queues": [
+    { "name": "rewind.events.log", "vhost": "rewind", "durable": true, "auto_delete": false, "arguments": { "x-queue-type": "stream" } },
+    { "name": "video-catalog.feed-invalidation", "vhost": "rewind", "durable": true, "auto_delete": false, "arguments": { "x-queue-type": "quorum" } },
+    { "name": "video-catalog.feed-invalidation.dlq", "vhost": "rewind", "durable": true, "auto_delete": false, "arguments": { "x-queue-type": "quorum" } }
+  ],
+  "bindings": [
+    { "source": "rewind.events", "vhost": "rewind", "destination": "rewind.events.log", "destination_type": "queue", "routing_key": "#", "arguments": {} },
+    { "source": "rewind.events", "vhost": "rewind", "destination": "video-catalog.feed-invalidation", "destination_type": "queue", "routing_key": "video.published", "arguments": {} },
+    { "source": "rewind.events", "vhost": "rewind", "destination": "video-catalog.feed-invalidation", "destination_type": "queue", "routing_key": "video.deleted", "arguments": {} },
+    { "source": "rewind.dlx", "vhost": "rewind", "destination": "video-catalog.feed-invalidation.dlq", "destination_type": "queue", "routing_key": "video-catalog.feed-invalidation", "arguments": {} }
+  ],
+  "policies": [
+    {
+      "vhost": "rewind", "name": "video-catalog.feed-invalidation", "pattern": "^video-catalog\\.feed-invalidation$", "apply-to": "quorum_queues", "priority": 0,
+      "definition": {
+        "delivery-limit": 5, "delayed-retry-type": "failed", "delayed-retry-min": 1000, "delayed-retry-max": 30000,
+        "dead-letter-exchange": "rewind.dlx", "dead-letter-routing-key": "video-catalog.feed-invalidation",
+        "dead-letter-strategy": "at-least-once", "overflow": "reject-publish", "max-length": 100000
+      }
+    },
+    { "vhost": "rewind", "name": "dead-letter-queues", "pattern": "\\.dlq$", "apply-to": "quorum_queues", "priority": 10, "definition": { "max-length": 10000, "overflow": "drop-head" } },
+    { "vhost": "rewind", "name": "rewind.events.log", "pattern": "^rewind\\.events\\.log$", "apply-to": "streams", "priority": 0, "definition": { "max-age": "1D", "max-length-bytes": 100000000 } }
+  ]
+}

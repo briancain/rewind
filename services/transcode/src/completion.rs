@@ -165,7 +165,7 @@ pub async fn apply_outcome(state: &AppState, outcome: CompletionOutcome) -> Resu
             let mp4_key = mp4_s3.as_deref().map(s3_key_of);
             let thumb_key = thumbnail_s3.as_deref().map(s3_key_of);
 
-            repo::update_video_status(
+            let changed = repo::update_video_status(
                 &state.db,
                 &video_id,
                 VideoStatus::Published,
@@ -175,6 +175,10 @@ pub async fn apply_outcome(state: &AppState, outcome: CompletionOutcome) -> Resu
                 duration_secs,
             )
             .await?;
+            // Completions arrive at least once: only the write that published it emits.
+            if changed {
+                crate::events::published(state, &video_id);
+            }
             tracing::info!(
                 video_id,
                 manifest_url,

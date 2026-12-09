@@ -261,11 +261,24 @@ kubectl -n accounts logs deploy/identity -c istio-proxy   # access log of failed
 
 Grafana has Istio's mesh, service, workload and control plane dashboards next to the Rewind one.
 
+### Events (RabbitMQ)
+
+A three-node RabbitMQ cluster per region (`infra/modules/messaging`, namespace `messaging`) carries events between the services: `video.published`, `video.deleted`, `video.viewed` and `comment.created` (docs/DESIGN.md §10.19). Publishing is best effort, so the broker being down never fails a request; video-catalog consumes `video.published` and `video.deleted` to refresh its cached feed. Each app has its own broker user, listed in the `module "messaging"` block of each env root with the routing keys it may publish and the queues it may read. Exchanges, queues and policies are objects in `helm/messaging`. To look inside:
+
+```bash
+kubectl -n messaging get rabbitmqcluster,queues,users        # cluster and topology objects
+kubectl -n messaging exec rewind-server-0 -c rabbitmq -- rabbitmqctl list_queues -p rewind name messages consumers
+kubectl -n messaging port-forward svc/rewind 15672           # management UI; log in with the
+# username and password in the rewind-default-user Secret
+```
+
+Locally, `./scripts/dev.sh` starts a RabbitMQ container with the same topology (`docker/rabbitmq/definitions.json`).
+
 ## Continuous Integration
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on every push and PR:
 
-- **Rust** — `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --all` (against LocalStack / OpenSearch / DynamoDB Local / Valkey containers)
+- **Rust** — `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --all` (against LocalStack / OpenSearch / DynamoDB Local / Valkey / RabbitMQ containers)
 - **Frontend** — lint, type-check, tests
 - **Terraform** — `fmt -check` + `validate`
 - **Helm** — `lint` + `template` (every chart, and each service rendered with its mesh values)

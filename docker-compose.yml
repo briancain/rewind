@@ -33,6 +33,17 @@ services:
       - --requirepass
       - ${VALKEY_PASSWORD:?set VALKEY_PASSWORD (scripts/dev.sh generates one)}
 
+  # Events between the services (docs/DESIGN.md §10.19). scripts/dev.sh imports the topology from
+  # docker/rabbitmq/definitions.json; the password comes from the gitignored .env, like Valkey's.
+  rabbitmq:
+    image: rabbitmq:4.4.1-management
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    environment:
+      - RABBITMQ_DEFAULT_USER=rewind
+      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD (scripts/dev.sh generates one)}
+
   # --- Services ---
   identity:
     build:

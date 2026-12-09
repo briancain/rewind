@@ -46,3 +46,6 @@ chrono = { version = "0.4", features = ["serde"] }
 prometheus-client = "0.26"
 redis = { version = "1.8.4", default-features = false, features = ["tokio-comp", "connection-manager", "acl"] }
 sha2 = "0.10"
+# AMQP 0-9-1 client for RabbitMQ (docs/DESIGN.md §10.19). No TLS: the mesh encrypts.
+lapin = { version = "4.13", default-features = false, features = ["tokio"] }
+futures-util = "0.3"

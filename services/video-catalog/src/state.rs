@@ -7,4 +7,6 @@ pub struct AppState {
     /// Checks bearer tokens with identity.
     pub auth: shared::auth::AuthClient,
     pub db: DynamoClient,
+    /// Publishes `video.published` and `video.deleted` (best effort).
+    pub events: shared::events::Publisher,
 }

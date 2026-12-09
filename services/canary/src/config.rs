@@ -143,6 +143,8 @@ pub struct CanaryConfig {
     /// S3 buckets used for the `deep` cascade media-cleanup verification.
     pub video_bucket: String,
     pub raw_bucket: String,
+    /// RabbitMQ, for the event checks; `None` (no `AMQP_HOST`) skips them, as locally without a broker.
+    pub events: Option<shared::events::EventsConfig>,
 }
 
 fn env_bool(key: &str, default: bool) -> bool {
@@ -220,6 +222,7 @@ impl CanaryConfig {
             check_cdn_playback: env_bool("CANARY_CHECK_CDN_PLAYBACK", domain_is_some_default()),
             video_bucket: env_or("VIDEO_BUCKET", "rewind-videos"),
             raw_bucket: env_or("RAW_BUCKET", "rewind-raw"),
+            events: shared::events::EventsConfig::from_env(),
         })
     }
 
@@ -365,6 +368,7 @@ mod tests {
             check_cdn_playback: true,
             video_bucket: "rewind-videos".into(),
             raw_bucket: "rewind-raw".into(),
+            events: None,
         };
         assert_eq!(
             cfg.manifest_url("abc"),
@@ -391,6 +395,7 @@ mod tests {
             check_cdn_playback: false,
             video_bucket: "rewind-videos".into(),
             raw_bucket: "rewind-raw".into(),
+            events: None,
         };
         let email = cfg.ephemeral_email("run123");
         assert_eq!(email, "canary-run123@canary.invalid");
@@ -416,6 +421,7 @@ mod tests {
             check_cdn_playback: false,
             video_bucket: "rewind-videos".into(),
             raw_bucket: "rewind-raw".into(),
+            events: None,
         }
     }
 

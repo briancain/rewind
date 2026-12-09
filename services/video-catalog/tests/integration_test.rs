@@ -220,6 +220,7 @@ async fn setup_with_social(social: Option<String>) -> (Router, String) {
         )),
         auth: shared::auth::AuthClient::new(&identity_url, None, std::time::Duration::from_secs(2)),
         db,
+        events: shared::events::Publisher::disabled(),
     };
     let app = Router::new()
         .route("/videos", post(handlers::create_video))
@@ -890,6 +891,7 @@ async fn authenticated_calls_fail_with_503_when_identity_is_down() {
             std::time::Duration::from_millis(200),
         ),
         db,
+        events: shared::events::Publisher::disabled(),
     };
     let app = Router::new()
         .route("/videos", post(handlers::create_video))

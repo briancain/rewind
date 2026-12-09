@@ -57,19 +57,23 @@ async fn main() {
     let app = shared::middleware::with_logging(app);
 
     let listener = shared::server::listen(&config).await;
+    let shutdown = shared::server::Shutdown::listen();
 
     // Run the HTTP server, and (when configured) the stream consumer, concurrently.
     match (sqs, stream_queue_url) {
         (Some(sqs), Some(queue_url)) => {
             tracing::info!("search starting with stream consumer enabled");
             tokio::select! {
-                r = axum::serve(listener, app) => { r.unwrap(); }
+                r = axum::serve(listener, app).with_graceful_shutdown(shutdown.http()) => { r.unwrap(); }
                 _ = search::consumer::run(sqs, queue_url, client) => {}
             }
         }
         _ => {
             tracing::info!("search starting in HTTP-only mode (no STREAM_QUEUE_URL)");
-            axum::serve(listener, app).await.unwrap();
+            axum::serve(listener, app)
+                .with_graceful_shutdown(shutdown.http())
+                .await
+                .unwrap();
         }
     }
 }

@@ -1,0 +1,72 @@
+{{- /*
+The operators' admission webhooks reject every RabbitMQ object (failurePolicy: Fail) until
+cert-manager's cainjector has written their CA bundle, which can lag the Deployments becoming
+ready. This hook runs after install and upgrade, once Helm has waited for the Deployments, and
+holds the release until every webhook configuration has its CA bundle, so the release that
+creates the cluster and its topology next never races it.
+*/ -}}
+{{- $all := concat .Values.webhookConfigurations.mutating .Values.webhookConfigurations.validating }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: wait-for-webhooks
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rabbitmq-operators-wait-for-webhooks
+rules:
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [mutatingwebhookconfigurations]
+    resourceNames: {{ toJson .Values.webhookConfigurations.mutating }}
+    verbs: [get, list, watch]
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [validatingwebhookconfigurations]
+    resourceNames: {{ toJson .Values.webhookConfigurations.validating }}
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rabbitmq-operators-wait-for-webhooks
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rabbitmq-operators-wait-for-webhooks
+subjects:
+  - kind: ServiceAccount
+    name: wait-for-webhooks
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: wait-for-webhooks
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  template:
+    spec:
+      serviceAccountName: wait-for-webhooks
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      {{- /* One wait per webhook configuration, in order; the last one is the main container. */}}
+      {{- $last := sub (len $all) 1 }}
+      initContainers:
+        {{- range $i, $name := $all }}
+        {{- if lt $i $last }}
+        {{- include "wait-for-webhooks.container" (dict "Values" $.Values "name" $name "i" $i "kind" (ternary "mutatingwebhookconfiguration" "validatingwebhookconfiguration" (has $name $.Values.webhookConfigurations.mutating))) | nindent 8 }}
+        {{- end }}
+        {{- end }}
+      containers:
+        {{- $name := index $all $last }}
+        {{- include "wait-for-webhooks.container" (dict "Values" $.Values "name" $name "i" $last "kind" (ternary "mutatingwebhookconfiguration" "validatingwebhookconfiguration" (has $name $.Values.webhookConfigurations.mutating))) | nindent 8 }}

@@ -17,3 +17,5 @@ aws-sdk-s3 = { workspace = true }
 aws-sdk-cloudwatch = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
+lapin = { workspace = true }
+futures-util = { workspace = true }

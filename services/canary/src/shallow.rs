@@ -1,8 +1,8 @@
 //! Shallow tier: hourly, read-only, no writes, no teardown. Health endpoints +
 //! public feed + the batch name/stats reads the list pages use + one public video played through
 //! the content CDN + a search query against the existing real videos + an error-contract probe
-//! (malformed input must be 4xx, not 5xx). The cheap liveness/correctness signal — safe to run
-//! frequently.
+//! (malformed input must be 4xx, not 5xx) + a ping through RabbitMQ. The cheap liveness/correctness
+//! signal — safe to run frequently.
 
 use std::time::Instant;
 
@@ -163,6 +163,26 @@ pub async fn run(client: &RewindClient, cfg: &CanaryConfig) -> RunReport {
             .await;
             report.record("region-routing", start.elapsed(), result);
         }
+    }
+
+    // 6. RabbitMQ end to end (when configured): publish the canary's own ping with a confirm and
+    //    read it back from the event log. Writes nothing the services act on.
+    if let Some(events) = &cfg.events {
+        let start = Instant::now();
+        let result: Result<(), String> = async {
+            let log = crate::events::EventLog::open(events).await?;
+            let outcome = async {
+                let id = log.ping(&cfg.region).await?;
+                log.wait_for(crate::events::PING, |e| e.id == id)
+                    .await
+                    .map(|_| ())
+            }
+            .await;
+            log.close().await;
+            outcome
+        }
+        .await;
+        report.record("events", start.elapsed(), result);
     }
 
     report

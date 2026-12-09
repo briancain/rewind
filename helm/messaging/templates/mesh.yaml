@@ -1,0 +1,137 @@
+{{- $c := .Values.cluster.name }}
+{{- $ns := .Release.Namespace }}
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: default
+spec:
+  mtls:
+    mode: {{ .Values.mtlsMode }}
+---
+# A request no policy below admits is denied (istio.io: Authorization policy, "allow-nothing").
+# The rules here are TCP rules, so they name principals and ports only.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: allow-nothing
+  {{- include "messaging.dryRun" . }}
+spec: {}
+---
+# Erlang distribution between the nodes (epmd 4369, distribution 25672), the CLI tools'
+# distribution ports (35672-35682, used by the preStop drain and rabbitmqctl) and stream
+# replication.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ $c }}-nodes
+  {{- include "messaging.dryRun" . }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $c }}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              {{- include "messaging.principals" (list (printf "%s/%s-server" $ns $c)) | trim | nindent 14 }}
+      to:
+        - operation:
+            ports: ["4369", "25672"{{ range until 11 }}, "{{ add 35672 . }}"{{ end }}{{ range untilStep (int $.Values.streamReplicationPorts.min) (int (add1 $.Values.streamReplicationPorts.max)) 1 }}, "{{ . }}"{{ end }}]
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ $c }}-operators
+  {{- include "messaging.dryRun" . }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $c }}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              {{- include "messaging.principals" .Values.operators | trim | nindent 14 }}
+      to:
+        - operation:
+            ports: ["15672"]
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ $c }}-metrics
+  {{- include "messaging.dryRun" . }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $c }}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              {{- include "messaging.principals" .Values.metricsCallers | trim | nindent 14 }}
+      to:
+        - operation:
+            ports: ["15692"]
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ $c }}-clients
+  {{- include "messaging.dryRun" . }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $c }}
+  action: ALLOW
+  rules:
+    {{- if .Values.clients }}
+    - from:
+        - source:
+            principals:
+              {{- $p := list }}
+              {{- range $name, $u := .Values.clients }}{{ $p = append $p (printf "%s/%s" $u.namespace $u.serviceAccount) }}{{ end }}
+              {{- include "messaging.principals" $p | trim | nindent 14 }}
+      to:
+        - operation:
+            ports: ["5672"]
+    {{- end }}
+{{- /*
+The Cluster Operator also calls each node directly at <pod>.<name>-nodes.<ns>.svc:15672 (quorum
+status, version annotations). 15672 is not a port of that headless Service, so without these the
+call would leave the operator's sidecar as plaintext and STRICT would refuse it. One entry per
+pod, resolved by DNS, sent with mesh mutual TLS.
+*/}}
+{{- range $i := until (int .Values.cluster.replicas) }}
+{{- $host := printf "%s-server-%d.%s-nodes.%s.svc" $c $i $c $ns }}
+---
+apiVersion: networking.istio.io/v1
+kind: ServiceEntry
+metadata:
+  name: {{ $c }}-server-{{ $i }}-management
+spec:
+  hosts: [{{ $host | quote }}]
+  exportTo: ["rabbitmq-system"]
+  location: MESH_INTERNAL
+  resolution: DNS
+  ports:
+    - number: 15672
+      name: http-management
+      protocol: HTTP
+  endpoints:
+    - address: {{ printf "%s.cluster.local" $host | quote }}
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: {{ $c }}-server-{{ $i }}-management
+spec:
+  host: {{ $host | quote }}
+  exportTo: ["rabbitmq-system"]
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+{{- end }}

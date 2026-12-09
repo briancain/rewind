@@ -105,6 +105,11 @@ impl FeedService {
         Self::new(&identity, social.as_deref(), cache, timeout)
     }
 
+    /// Drop the cached feed so the next request rebuilds it. False if the delete may have failed.
+    pub async fn invalidate(&self) -> bool {
+        self.cache.del(&[FEED_KEY.to_string()]).await
+    }
+
     pub async fn feed(&self, db: &aws_sdk_dynamodb::Client) -> Result<Feed, AppError> {
         if !self.cache.is_enabled() {
             return self.build(db).await;

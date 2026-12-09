@@ -6,6 +6,10 @@ secretEnv:
   - name: VALKEY_PASSWORD
     secretName: valkey-credentials
     key: password
+  # RabbitMQ password for this service's own broker user, written by Terraform (infra/modules/messaging).
+  - name: AMQP_PASSWORD
+    secretName: video-catalog-rabbitmq-credentials
+    key: password
 
 # Present a service account token to identity when checking sessions.
 identityToken:

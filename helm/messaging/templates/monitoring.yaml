@@ -1,0 +1,169 @@
+{{- $c := .Values.cluster.name }}
+{{- $ns := .Release.Namespace }}
+{{- define "messaging.scrapeTls" }}
+{{- if eq .Values.mtlsMode "STRICT" }}
+      scheme: https
+      # The metrics port's appProtocol (prometheus.io/metrics) isn't one Istio knows, so it guesses
+      # the protocol and would pass Prometheus's TLS-negotiated HTTP/2 to the node.
+      enableHttp2: false
+      tlsConfig:
+        caFile: /etc/prom-certs/root-cert.pem
+        certFile: /etc/prom-certs/cert-chain.pem
+        keyFile: /etc/prom-certs/key.pem
+        insecureSkipVerify: true
+{{- end }}
+{{- end }}
+# Every node's aggregated metrics, plus per-queue depth and consumer counts for the rewind vhost.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $c }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $c }}
+      app.kubernetes.io/component: rabbitmq
+  endpoints:
+    - port: prometheus
+      interval: 30s
+      {{- include "messaging.scrapeTls" . }}
+    - port: prometheus
+      path: /metrics/detailed
+      params:
+        family: [queue_coarse_metrics, queue_consumer_count]
+        vhost: [{{ .Values.vhost }}]
+      interval: 30s
+      # Same target as the endpoint above: a different label keeps its `up` series apart.
+      relabelings:
+        - targetLabel: endpoint
+          replacement: prometheus-detailed
+      {{- include "messaging.scrapeTls" . }}
+---
+# The cluster alerts from the operator project (rabbitmq/cluster-operator observability/prometheus),
+# plus Rewind's queue and publisher alerts. All warnings: RabbitMQ is a soft dependency, so an
+# outage loses cheap events but fails no request (docs/DESIGN.md §10.19).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $c }}
+spec:
+  groups:
+    - name: rabbitmq
+      rules:
+        {{- range $alarm, $what := dict "MemoryAlarm" "memory_used_watermark" "DiskAlarm" "free_disk_space_watermark" "FileDescriptorAlarm" "file_descriptor_limit" }}
+        - alert: RabbitMQ{{ $alarm }}
+          expr: |
+            max by (rabbitmq_cluster) (
+              max_over_time(rabbitmq_alarms_{{ $what }}{namespace="{{ $ns }}"}[5m])
+              * on (instance) group_left (rabbitmq_cluster) max by (instance, rabbitmq_cluster) (rabbitmq_identity_info)
+            ) > 0
+          keep_firing_for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: A RabbitMQ resource alarm ({{ $what }}) is active; every publisher in the cluster is blocked
+        {{- end }}
+        - alert: RabbitMQNoMajorityOfNodesReady
+          expr: |
+            kube_statefulset_status_replicas_ready{namespace="{{ $ns }}", statefulset="{{ $c }}-server"}
+              <= kube_statefulset_replicas{namespace="{{ $ns }}", statefulset="{{ $c }}-server"} / 2
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: Fewer than 2 of 3 RabbitMQ nodes are ready; quorum queues refuse writes
+        - alert: RabbitMQInsufficientErlangDistributionLinks
+          # A 3-node cluster is a full mesh: 3 * 2 established links.
+          expr: |
+            count (erlang_vm_dist_node_state{namespace="{{ $ns }}"} == 3)
+              < count (rabbitmq_build_info{namespace="{{ $ns }}"}) * (count (rabbitmq_build_info{namespace="{{ $ns }}"}) - 1)
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: Some RabbitMQ nodes can't reach each other (failed links, partition or failed clustering)
+        - alert: RabbitMQLowDiskWatermarkPredicted
+          expr: |
+            predict_linear(rabbitmq_disk_space_available_bytes{namespace="{{ $ns }}"}[24h], 86400)
+              < rabbitmq_disk_space_available_limit_bytes{namespace="{{ $ns }}"}
+            and count_over_time(rabbitmq_disk_space_available_limit_bytes{namespace="{{ $ns }}"}[2h] offset 22h) > 0
+          for: 60m
+          labels: {severity: warning}
+          annotations:
+            summary: "RabbitMQ node {{ "{{" }} $labels.pod {{ "}}" }} is predicted to hit its disk alarm within 24 hours"
+        - alert: RabbitMQFileDescriptorsNearLimit
+          expr: |
+            max_over_time(rabbitmq_process_open_fds{namespace="{{ $ns }}"}[5m]) / rabbitmq_process_max_fds{namespace="{{ $ns }}"} > 0.8
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: "RabbitMQ node {{ "{{" }} $labels.pod {{ "}}" }} uses more than 80% of its file descriptors"
+        - alert: RabbitMQUnroutableMessages
+          expr: |
+            sum (increase(rabbitmq_channel_messages_unroutable_returned_total{namespace="{{ $ns }}"}[5m])
+              + increase(rabbitmq_channel_messages_unroutable_dropped_total{namespace="{{ $ns }}"}[5m])) >= 1
+          labels: {severity: warning}
+          annotations:
+            summary: Published messages matched no queue; the event log stream should take every routing key
+        - alert: RabbitMQPersistentVolumeMissing
+          expr: |
+            kube_persistentvolumeclaim_status_phase{namespace="{{ $ns }}", phase="Bound", persistentvolumeclaim=~"persistence-{{ $c }}-server-.*"} == 0
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: "RabbitMQ volume {{ "{{" }} $labels.persistentvolumeclaim {{ "}}" }} is not bound"
+        - alert: RabbitMQOperatorUnavailable
+          expr: |
+            kube_deployment_status_replicas_unavailable{namespace="rabbitmq-system"} > 0
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: "{{ "{{" }} $labels.deployment {{ "}}" }} is down; RabbitMQ objects can't be created or changed"
+        # Without this, a broken scrape would silence every alert above instead of firing.
+        - alert: RabbitMQMetricsMissing
+          expr: absent(rabbitmq_identity_info{namespace="{{ $ns }}"})
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: Prometheus has no RabbitMQ metrics from {{ $ns }}; the RabbitMQ alerts can't fire
+    - name: rewind-events
+      rules:
+        - alert: RabbitMQDeadLetters
+          expr: |
+            max by (queue) (rabbitmq_detailed_queue_messages{namespace="{{ $ns }}", vhost="{{ .Values.vhost }}", queue=~".*\\.dlq"}) > 0
+          for: 2m
+          labels: {severity: warning}
+          annotations:
+            summary: "{{ "{{" }} $labels.queue {{ "}}" }} holds dead-lettered events; check their x-death headers"
+        {{- range $q, $spec := .Values.consumerQueues }}
+        {{- if not (hasPrefix "drill." $q) }}
+        - alert: RabbitMQQueueBacklog
+          expr: |
+            max (rabbitmq_detailed_queue_messages_ready{namespace="{{ $ns }}", vhost="{{ $.Values.vhost }}", queue="{{ $q }}"}) > 1000
+          for: 10m
+          labels: {severity: warning, queue: "{{ $q }}"}
+          annotations:
+            summary: "{{ $q }} has more than 1000 events waiting"
+        - alert: RabbitMQQueueNoConsumers
+          expr: |
+            max (rabbitmq_detailed_queue_consumers{namespace="{{ $ns }}", vhost="{{ $.Values.vhost }}", queue="{{ $q }}"}) == 0
+          for: 10m
+          labels: {severity: warning, queue: "{{ $q }}"}
+          annotations:
+            summary: "Nothing consumes {{ $q }}"
+        {{- end }}
+        {{- end }}
+        - alert: EventsNotConfirmed
+          expr: |
+            sum by (namespace, event_type, outcome) (increase(events_published_total{outcome!="confirmed"}[10m])) > 0
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: "{{ "{{" }} $labels.event_type {{ "}}" }} events from {{ "{{" }} $labels.namespace {{ "}}" }} were lost ({{ "{{" }} $labels.outcome {{ "}}" }})"
+        # The event log takes every routing key, so a confirmed publish proves nothing about the
+        # consumer's binding: watch what the consumer actually receives.
+        - alert: FeedInvalidationNotReceiving
+          expr: |
+            sum (increase(events_published_total{event_type=~"video\\.(published|deleted)", outcome="confirmed"}[30m])) > 0
+            unless sum (increase(events_consumed_total{queue="video-catalog.feed-invalidation"}[30m])) > 0
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: video.published or video.deleted events are confirmed but video-catalog's feed invalidation receives none

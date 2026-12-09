@@ -5,6 +5,7 @@ pub mod config;
 pub mod cors;
 pub mod dynamo;
 pub mod error;
+pub mod events;
 pub mod health;
 pub mod metrics;
 pub mod middleware;

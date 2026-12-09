@@ -1,0 +1,181 @@
+{{- $c := .Values.cluster.name }}
+{{- $vh := .Values.vhost }}
+{{- define "messaging.ref" }}
+  rabbitmqClusterReference:
+    name: {{ . }}
+{{- end }}
+apiVersion: rabbitmq.com/v1beta1
+kind: Vhost
+metadata:
+  name: {{ $vh }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  name: {{ $vh }}
+  defaultQueueType: quorum
+  # Deleting the object must not delete every queue in the vhost.
+  deletionPolicy: retain
+  limits:
+    connections: 200
+    queues: 50
+  {{- include "messaging.ref" $c }}
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Exchange
+metadata:
+  name: {{ .Values.exchange | replace "." "-" }}
+spec:
+  name: {{ .Values.exchange }}
+  vhost: {{ $vh }}
+  type: topic
+  durable: true
+  {{- include "messaging.ref" $c }}
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Exchange
+metadata:
+  name: {{ .Values.deadLetterExchange | replace "." "-" }}
+spec:
+  name: {{ .Values.deadLetterExchange }}
+  vhost: {{ $vh }}
+  type: direct
+  durable: true
+  {{- include "messaging.ref" $c }}
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Queue
+metadata:
+  name: {{ .Values.eventLog | replace "." "-" }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  name: {{ .Values.eventLog }}
+  vhost: {{ $vh }}
+  type: stream
+  durable: true
+  deletionPolicy: retain
+  {{- include "messaging.ref" $c }}
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Binding
+metadata:
+  name: {{ .Values.eventLog | replace "." "-" }}-all
+spec:
+  vhost: {{ $vh }}
+  source: {{ .Values.exchange }}
+  destination: {{ .Values.eventLog }}
+  destinationType: queue
+  routingKey: "#"
+  {{- include "messaging.ref" $c }}
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Policy
+metadata:
+  name: {{ .Values.eventLog | replace "." "-" }}
+spec:
+  name: {{ .Values.eventLog }}
+  vhost: {{ $vh }}
+  pattern: {{ printf "^%s$" (.Values.eventLog | replace "." "\\.") | quote }}
+  applyTo: streams
+  definition:
+    max-age: 7D
+    max-length-bytes: 1000000000
+    # Smaller segments keep the retained size close to the 1 GB limit (whole segments expire).
+    stream-max-segment-size-bytes: 100000000
+  {{- include "messaging.ref" $c }}
+---
+# Every dead-letter queue: bounded, oldest dropped first, alerted on when not empty.
+apiVersion: rabbitmq.com/v1beta1
+kind: Policy
+metadata:
+  name: dead-letter-queues
+spec:
+  name: dead-letter-queues
+  vhost: {{ $vh }}
+  pattern: "\\.dlq$"
+  applyTo: quorum_queues
+  priority: 10
+  definition:
+    max-length: 10000
+    overflow: drop-head
+  {{- include "messaging.ref" $c }}
+{{- range $q, $spec := .Values.consumerQueues }}
+{{- $obj := $q | replace "." "-" }}
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Queue
+metadata:
+  name: {{ $obj }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  name: {{ $q }}
+  vhost: {{ $vh }}
+  type: quorum
+  durable: true
+  deletionPolicy: retain
+  {{- include "messaging.ref" $c }}
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Queue
+metadata:
+  name: {{ $obj }}-dlq
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  name: {{ $q }}.dlq
+  vhost: {{ $vh }}
+  type: quorum
+  durable: true
+  deletionPolicy: retain
+  {{- include "messaging.ref" $c }}
+---
+# Poison messages: 5 failed deliveries (reject with requeue, or a lost connection), retried after
+# 1 s up to 30 s, then dead-lettered. At-least-once dead-lettering needs overflow reject-publish.
+apiVersion: rabbitmq.com/v1beta1
+kind: Policy
+metadata:
+  name: {{ $obj }}
+spec:
+  name: {{ $q }}
+  vhost: {{ $vh }}
+  pattern: {{ printf "^%s$" ($q | replace "." "\\.") | quote }}
+  applyTo: quorum_queues
+  definition:
+    delivery-limit: 5
+    delayed-retry-type: failed
+    delayed-retry-min: 1000
+    delayed-retry-max: 30000
+    dead-letter-exchange: {{ $.Values.deadLetterExchange }}
+    dead-letter-routing-key: {{ $q }}
+    dead-letter-strategy: at-least-once
+    overflow: reject-publish
+    max-length: 100000
+  {{- include "messaging.ref" $c }}
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Binding
+metadata:
+  name: {{ $obj }}-dlq
+spec:
+  vhost: {{ $vh }}
+  source: {{ $.Values.deadLetterExchange }}
+  destination: {{ $q }}.dlq
+  destinationType: queue
+  routingKey: {{ $q }}
+  {{- include "messaging.ref" $c }}
+{{- range $spec.bindings }}
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Binding
+metadata:
+  name: {{ $obj }}-{{ . | replace "." "-" }}
+spec:
+  vhost: {{ $vh }}
+  source: {{ $.Values.exchange }}
+  destination: {{ $q }}
+  destinationType: queue
+  routingKey: {{ . }}
+  {{- include "messaging.ref" $c }}
+{{- end }}
+{{- end }}

@@ -131,6 +131,9 @@ role_arn() { tf "['service_role_arns']['value']['$1']"; }
 IDENTITY_URL=$(svc_url identity)
 SOCIAL_URL=$(svc_url social)
 VALKEY_HOST="valkey-haproxy.$(ns valkey).svc.cluster.local"
+# RabbitMQ (docs/DESIGN.md §10.19). Each publisher or consumer logs in as its own broker user; its
+# password is in the Secret Terraform writes into its namespace (helm/values/<svc>.yaml).
+AMQP_HOST=$(echo "$TF_OUT" | python3 -c "import sys,json; print(json.load(sys.stdin).get('amqp_host', {}).get('value', ''))")
 INTROSPECT_ALLOWED_CALLERS=$(python3 "$ROOT/scripts/lib/mesh_values.py" --introspect-callers)
 
 # mesh_args <workload>: helm args adding the workload's mesh values, or nothing without the mesh.
@@ -172,6 +175,8 @@ for svc in "${SERVICES[@]}"; do
         --set "env[3].name=SOCIAL_URL,env[3].value=${SOCIAL_URL}"
         --set "env[4].name=VALKEY_HOST,env[4].value=${VALKEY_HOST}"
         --set "env[5].name=VALKEY_USERNAME,env[5].value=video-catalog"
+        --set "env[6].name=AMQP_HOST,env[6].value=${AMQP_HOST}"
+        --set "env[7].name=AMQP_USERNAME,env[7].value=video-catalog"
       ) ;;
     upload)
       SETS+=(
@@ -191,10 +196,12 @@ for svc in "${SERVICES[@]}"; do
         --set "env[5].name=CDN_BASE_URL,env[5].value=https://cdn.${DOMAIN}"
         --set "env[6].name=MEDIACONVERT_ROLE,env[6].value=${MEDIACONVERT_ROLE}"
         --set "env[7].name=COMPLETION_QUEUE_URL,env[7].value=${COMPLETION_QUEUE_URL}"
+        --set "env[8].name=AMQP_HOST,env[8].value=${AMQP_HOST}"
+        --set "env[9].name=AMQP_USERNAME,env[9].value=transcode"
       )
       # MediaConvert is active: transcode submits HLS jobs and the completion consumer publishes the
       # video on the EventBridge COMPLETE event. To fall back to the ffmpeg path (e.g.
-      # for a fast rollback), add: --set "env[9].name=DISABLE_MEDIACONVERT,env[9].value=1".
+      # for a fast rollback), add: --set "env[10].name=DISABLE_MEDIACONVERT,env[10].value=1".
       # NOTE: no SEARCH_ENDPOINT here — in the cloud, OpenSearch is kept in sync by the videos
       # DynamoDB stream -> EventBridge Pipe -> SQS -> search consumer pipeline.
       # The transcode->search /index shim is retained only for local dev (see scripts/dev.sh).
@@ -218,6 +225,8 @@ for svc in "${SERVICES[@]}"; do
         --set "env[0].name=TABLE_PREFIX,env[0].value=${TABLE_PREFIX}"
         --set "env[1].name=AWS_DEFAULT_REGION,env[1].value=${REGION}"
         --set "env[2].name=IDENTITY_URL,env[2].value=${IDENTITY_URL}"
+        --set "env[3].name=AMQP_HOST,env[3].value=${AMQP_HOST}"
+        --set "env[4].name=AMQP_USERNAME,env[4].value=social"
       ) ;;
     search)
       SETS+=(
@@ -362,7 +371,8 @@ helm upgrade --install canary "$ROOT/helm/canary" \
   --set endpoints.streaming="$(svc_url streaming)" \
   --set endpoints.social="$(svc_url social)" \
   --set endpoints.search="$(svc_url search)" \
-  --set mesh.revisionTag="$MESH_TAG"
+  --set mesh.revisionTag="$MESH_TAG" \
+  --set events.host="$AMQP_HOST"
 
 echo ""
 echo "✓ Deploy complete!"

@@ -72,6 +72,7 @@ async fn setup() -> AppState {
         mediaconvert_role: "arn:aws:iam::000000000000:role/test".to_string(),
         cdn_base_url: "https://cdn.example.com".to_string(),
         completion_queue_url: None,
+        events: shared::events::Publisher::disabled(),
     }
 }
 

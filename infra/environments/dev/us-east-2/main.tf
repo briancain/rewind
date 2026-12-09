@@ -476,6 +476,60 @@ module "mesh" {
   authorization_dry_run = var.mesh_authorization_dry_run
 }
 
+# RabbitMQ for events between Rewind's own services (docs/DESIGN.md §10.19). Its two namespaces
+# have their own mesh settings, so they can join PERMISSIVE and in dry-run while the rest of the
+# mesh stays enforced. Each client is a broker user limited to the routing keys it publishes and
+# the queues it reads; the same map admits its service account on the AMQP port.
+module "messaging" {
+  source = "../../../modules/messaging"
+
+  name                  = local.name
+  mesh_tag              = module.mesh.tag
+  mtls_mode             = var.messaging_mtls_mode
+  authorization_dry_run = var.messaging_authorization_dry_run
+  enforce_pod_security  = var.messaging_enforce_pod_security
+  storage_class         = module.monitoring.storage_class
+  metrics_callers       = ["${local.service_namespaces["kube-prometheus-stack"]}/kps-prometheus"]
+
+  clients = {
+    transcode = {
+      namespace       = kubernetes_namespace.team[local.service_namespaces["transcode"]].metadata[0].name
+      service_account = "transcode"
+      publish         = "^video\\.published$"
+      read            = "^$"
+    }
+    video-catalog = {
+      namespace       = kubernetes_namespace.team[local.service_namespaces["video-catalog"]].metadata[0].name
+      service_account = "video-catalog"
+      publish         = "^video\\.(published|deleted)$"
+      read            = "^video-catalog\\.feed-invalidation$"
+    }
+    social = {
+      namespace       = kubernetes_namespace.team[local.service_namespaces["social"]].metadata[0].name
+      service_account = "social"
+      publish         = "^(video\\.viewed|comment\\.created)$"
+      read            = "^$"
+    }
+    # Publishes its own ping and reads the event log, to check the broker end to end.
+    canary = {
+      namespace       = kubernetes_namespace.team[local.service_namespaces["canary"]].metadata[0].name
+      service_account = "canary"
+      publish         = "^canary\\.ping$"
+      read            = "^rewind\\.events\\.log$"
+    }
+    # Run by hand only (scripts/rabbitmq-drill.sh): node loss and poison-message drills.
+    drill = {
+      namespace              = kubernetes_namespace.team[local.service_namespaces["canary"]].metadata[0].name
+      service_account        = "rabbitmq-drill"
+      publish                = "^drill\\..+$"
+      read                   = "^(drill\\..+|video-catalog\\.feed-invalidation\\.dlq)$"
+      create_service_account = true
+    }
+  }
+
+  depends_on = [module.mesh, module.monitoring]
+}
+
 # A pod gets its sidecar when it is created, from the revision tag its namespace names. Labelled
 # only once the tag's webhook exists, so no pod is created there without one.
 resource "kubernetes_labels" "meshed_namespace" {
@@ -820,8 +874,10 @@ resource "kubernetes_manifest" "nodepool_arm64" {
       }
       # Headroom for a temporary replacement node during a graceful rotation. limits is a cap, not a
       # request — Karpenter still launches only what's needed, so raising it adds no steady-state cost.
+      # Nodes are mostly 2-vCPU c6g.large, which fill on memory first: 32 vCPU allows 16 of them,
+      # room for RabbitMQ's three 1.5 GiB nodes plus a rolling deploy's surge pods.
       limits = {
-        cpu = "16"
+        cpu = "32"
       }
     }
   }

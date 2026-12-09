@@ -1,4 +1,7 @@
-use aws_sdk_dynamodb::{types::AttributeValue, Client as DynamoClient};
+use aws_sdk_dynamodb::{
+    types::{AttributeValue, ReturnValue},
+    Client as DynamoClient,
+};
 use aws_sdk_mediaconvert::error::ProvideErrorMetadata;
 use aws_sdk_mediaconvert::types::{
     AacCodingMode, AacSettings, AudioCodec, AudioCodecSettings, AudioDefaultSelection,
@@ -334,6 +337,9 @@ pub async fn submit_mediaconvert_job(
     Ok(job_id)
 }
 
+/// Write a video's status (and its media fields). Returns true only when the status actually
+/// changed to `status`: false when it already had that status (a redelivered completion) or the
+/// video was deleted meanwhile, so the caller publishes an event only for a real change.
 pub async fn update_video_status(
     db: &DynamoClient,
     video_id: &str,
@@ -342,7 +348,7 @@ pub async fn update_video_status(
     thumbnail_url: Option<&str>,
     s3_key: Option<&str>,
     duration_seconds: Option<f64>,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let now = chrono::Utc::now().to_rfc3339();
     let mut expr_parts = vec!["#s = :status".to_string(), "updated_at = :now".to_string()];
     let mut values = HashMap::new();
@@ -387,25 +393,33 @@ pub async fn update_video_status(
         .condition_expression("attribute_not_exists(#s) OR #s <> :deleted")
         .expression_attribute_names("#s", "status")
         .set_expression_attribute_values(Some(values))
+        .return_values(ReturnValue::UpdatedOld)
         .send()
         .await;
 
-    if let Err(e) = result {
-        // A failed condition means the video was deleted concurrently — expected; treat as a no-op.
-        if e.as_service_error()
-            .map(|se| se.is_conditional_check_failed_exception())
-            .unwrap_or(false)
-        {
-            tracing::info!(
-                video_id,
-                "skipped status update; video was deleted (resurrection guard)"
-            );
-            return Ok(());
+    let out = match result {
+        Ok(out) => out,
+        Err(e) => {
+            // A failed condition means the video was deleted concurrently — expected; a no-op.
+            if e.as_service_error()
+                .map(|se| se.is_conditional_check_failed_exception())
+                .unwrap_or(false)
+            {
+                tracing::info!(
+                    video_id,
+                    "skipped status update; video was deleted (resurrection guard)"
+                );
+                return Ok(false);
+            }
+            return Err(err(e));
         }
-        return Err(err(e));
-    }
+    };
 
-    Ok(())
+    let previous = out
+        .attributes
+        .and_then(|mut a| a.remove("status"))
+        .and_then(|v| v.as_s().ok().cloned());
+    Ok(previous.as_deref() != Some(status.as_str()))
 }
 
 #[cfg(test)]

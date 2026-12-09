@@ -1,0 +1,58 @@
+# Installed by infra/modules/messaging into the messaging namespace, after the operators release
+# (helm/rabbitmq-operators). See docs/DESIGN.md §10.19.
+
+cluster:
+  name: rewind
+  # The operator's default image lags; pin the server explicitly.
+  image: public.ecr.aws/docker/library/rabbitmq:4.4.1-management@sha256:d74949457982b2e9d353f8c983f6b490b3b19b83c75209761c338df4c886fc52
+  replicas: 3
+  storageClass: gp3-encrypted
+  storage: 10Gi
+  # Below the operator's production floor (1 CPU, 2 GiB or more): Rewind's traffic is a few
+  # messages a second. Memory request equals the limit so the node never reclaims it.
+  resources:
+    requests: {cpu: 500m, memory: 1536Mi}
+    limits: {cpu: "1", memory: 1536Mi}
+
+# PeerAuthentication mode for the namespace: PERMISSIVE while the pods join, STRICT after.
+mtlsMode: STRICT
+
+# Log, but don't enforce, the namespace's authorization policies.
+dryRun: false
+
+# The operators' service accounts (namespace/name), which call the management API on 15672.
+operators:
+  - rabbitmq-system/rabbitmq-cluster-operator
+  - rabbitmq-system/messaging-topology-operator
+
+# Prometheus, which scrapes 15692 (namespace/serviceaccount).
+metricsCallers:
+  - monitoring/kps-prometheus
+
+# Stream replication ports (rabbitmq.conf stream.replication.port_range), also listed on the mesh
+# Service and in the nodes' allow list. A stream needs one port per replica on the writer's node.
+streamReplicationPorts:
+  min: 6000
+  max: 6009
+
+vhost: rewind
+
+# One broker user per app, each in its own namespace with its own service account. Terraform
+# writes `<name>-rabbitmq-credentials` (username, password) here for the operator to import.
+#   publish: routing keys the app may publish to rewind.events (regex)
+#   read: queues the app may consume or get from (regex); "^$" for none
+clients: {}
+
+# What the topology objects declare. Queue settings live in policies: queue arguments can't change
+# once a queue exists.
+exchange: rewind.events
+deadLetterExchange: rewind.dlx
+# Every event, kept 7 days for replay and for the canary's end-to-end check. Bound to `#`, so every
+# routing key reaches at least one queue and a returned (unroutable) publish means a bug.
+eventLog: rewind.events.log
+# Consumer queues: each gets its own dead-letter queue `<name>.dlq` and its own policy.
+consumerQueues:
+  video-catalog.feed-invalidation:
+    bindings: [video.published, video.deleted, drill.poison]
+  drill.node-loss:
+    bindings: [drill.node-loss]

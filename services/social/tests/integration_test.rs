@@ -316,6 +316,7 @@ async fn setup() -> (Router, String) {
             std::time::Duration::from_secs(2),
         ),
         db,
+        events: shared::events::Publisher::disabled(),
     };
     let app = Router::new()
         .route(

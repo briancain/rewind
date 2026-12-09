@@ -108,6 +108,25 @@ resource "kubernetes_config_map_v1" "istio_dashboards" {
   }
 }
 
+# RabbitMQ's own dashboards (overview, quorum queues, Erlang distribution), from the
+# rabbitmq-server v4.4.1 tag (deps/rabbitmq_prometheus/docker/grafana/dashboards). They pick the
+# Prometheus data source through a variable.
+resource "kubernetes_config_map_v1" "rabbitmq_dashboards" {
+  for_each = fileset("${path.module}/dashboards/rabbitmq", "*.json")
+
+  metadata {
+    name      = "rabbitmq-${lower(trimsuffix(each.key, ".json"))}"
+    namespace = var.namespace
+    labels = {
+      grafana_dashboard = "1"
+    }
+  }
+
+  data = {
+    (each.key) = file("${path.module}/dashboards/rabbitmq/${each.key}")
+  }
+}
+
 resource "helm_release" "kube_prometheus_stack" {
   name       = "kube-prometheus-stack"
   repository = "oci://ghcr.io/prometheus-community/charts"

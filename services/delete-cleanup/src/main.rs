@@ -67,7 +67,13 @@ async fn main() {
     // Health server for k8s liveness/readiness probes.
     let app = Router::new().route("/health", get(health_check));
     let listener = shared::server::listen(&config).await;
-    axum::serve(listener, app).await.unwrap();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shared::server::Shutdown::listen().http())
+        .await
+        .unwrap();
+    // The SQS loop has no stop signal: give an in-flight cleanup time to finish (a cut-short one is
+    // redelivered after its visibility timeout).
+    tokio::time::sleep(shared::server::WORKER_GRACE).await;
 }
 
 /// One-off reconcile sweep entrypoint (`delete-cleanup reconcile`). Builds the DynamoDB + S3 +

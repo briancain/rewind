@@ -131,3 +131,8 @@ output "health_check_id" {
 output "waf_log_group_name" {
   value = module.waf.log_group_name
 }
+
+output "amqp_host" {
+  description = "In-cluster RabbitMQ address the apps publish to and consume from"
+  value       = module.messaging.amqp_host
+}

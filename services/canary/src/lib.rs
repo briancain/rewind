@@ -19,6 +19,8 @@ pub mod client;
 pub mod config;
 pub mod deep;
 pub mod dns;
+pub mod drill;
+pub mod events;
 pub mod metrics;
 pub mod models;
 pub mod report;
