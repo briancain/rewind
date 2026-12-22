@@ -29,6 +29,8 @@ podAnnotations:
   instrumentation.opentelemetry.io/inject-nodejs: "false"
   instrumentation.opentelemetry.io/inject-python: "false"
   instrumentation.opentelemetry.io/inject-dotnet: "false"
+# Talks to no Kubernetes API. IRSA and Istio mount their own projected tokens.
+automountServiceAccountToken: false
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 65532
