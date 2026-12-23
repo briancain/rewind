@@ -1,4 +1,4 @@
-import { serviceUrl } from "@/lib/api";
+import { ApiError, serviceUrl, svc } from "@/lib/api";
 import { UPSTREAMS, isServiceName, upstreamPath } from "@/lib/upstreams";
 
 describe("api helper", () => {
@@ -15,6 +15,39 @@ describe("api helper", () => {
     for (const service of Object.keys(UPSTREAMS)) {
       expect(serviceUrl(service, "/x")).toMatch(/^\/api\/svc\//);
     }
+  });
+});
+
+describe("svc errors", () => {
+  const realFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = realFetch;
+  });
+
+  it("throws an ApiError carrying the status and body", async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      statusText: "Not Found",
+      text: () => Promise.resolve("video not found"),
+    }) as unknown as typeof fetch;
+    const err = (await svc("catalog", "/videos/x").catch((e: unknown) => e)) as ApiError;
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.status).toBe(404);
+    expect(err.message).toBe("video not found");
+  });
+
+  it("falls back to the status text for an empty body", async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      statusText: "Service Unavailable",
+      text: () => Promise.resolve(""),
+    }) as unknown as typeof fetch;
+    const err = (await svc("catalog", "/videos/x").catch((e: unknown) => e)) as ApiError;
+    expect(err.status).toBe(503);
+    expect(err.message).toBe("Service Unavailable");
   });
 });
 

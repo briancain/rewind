@@ -7,6 +7,8 @@
 // lifecycle is draft/processing/published/failed/deleted) — so that branch was dead and readiness
 // leaned entirely on `hasStreamUrl`.
 
+import { ApiError } from "@/lib/api";
+
 export type PlaybackState = "failed" | "processing" | "ready";
 
 export function playbackState(
@@ -88,4 +90,21 @@ export function buildHlsErrorBeacon(
     code: status,
     message: parts.filter((p) => p !== undefined && p !== "").join(" "),
   });
+}
+
+// What catalog said about a video on the watch page: "unavailable" is its 404 (missing, deleted, or
+// private to someone else, deliberately one answer); "error" is anything else, worth a retry.
+export type LoadState = "loading" | "ok" | "unavailable" | "error";
+
+export function loadStateFor(err: unknown): LoadState {
+  return err instanceof ApiError && err.status === 404 ? "unavailable" : "error";
+}
+
+// A guard behind catalog's own check: a private video is shown only to its owner, so a catalog that
+// still returns private records (an old pod, a rollback) can't put one on screen.
+export function hiddenFrom(
+  meta: { visibility: string; channel_id: string },
+  userId: string | undefined
+): boolean {
+  return meta.visibility === "private" && userId !== meta.channel_id;
 }

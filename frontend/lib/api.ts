@@ -1,5 +1,21 @@
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080";
 
+/** A non-2xx answer from a service. `status` lets a page tell "not found" from "broken". */
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+async function errorFrom(res: Response): Promise<ApiError> {
+  const text = await res.text();
+  return new ApiError(res.status, text || res.statusText);
+}
+
 export async function api<T>(
   path: string,
   options: RequestInit = {}
@@ -14,10 +30,7 @@ export async function api<T>(
   if (token) headers["authorization"] = `Bearer ${token}`;
 
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || res.statusText);
-  }
+  if (!res.ok) throw await errorFrom(res);
   if (res.status === 204) return undefined as T;
   const text = await res.text();
   if (!text) return undefined as T;
@@ -63,10 +76,7 @@ export async function svc<T>(
   if (token) headers["authorization"] = `Bearer ${token}`;
 
   const res = await fetch(serviceUrl(service, path), { ...options, headers });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || res.statusText);
-  }
+  if (!res.ok) throw await errorFrom(res);
   if (res.status === 204) return undefined as T;
   const body = await res.text();
   if (!body) return undefined as T;

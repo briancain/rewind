@@ -912,3 +912,179 @@ async fn authenticated_calls_fail_with_503_when_identity_is_down() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
+
+/// Seed a session for a fresh user. Returns the bearer token.
+async fn seed_other_session() -> String {
+    let config = shared::config::ServiceConfig::from_env("video-catalog");
+    let db = shared::dynamo::create_client(&config).await;
+    let token = format!("tok-other-{}", uuid::Uuid::new_v4());
+    let mut session = std::collections::HashMap::new();
+    session.insert(
+        "session_token".to_string(),
+        aws_sdk_dynamodb::types::AttributeValue::S(token.clone()),
+    );
+    session.insert(
+        "ttl".to_string(),
+        aws_sdk_dynamodb::types::AttributeValue::N(session_expiry()),
+    );
+    session.insert(
+        "user_id".to_string(),
+        aws_sdk_dynamodb::types::AttributeValue::S(format!("other-{}", uuid::Uuid::new_v4())),
+    );
+    shared::dynamo::put_item(&db, &shared::tables::table("sessions"), session)
+        .await
+        .unwrap();
+    token
+}
+
+async fn set_visibility(app: &Router, token: &str, video_id: &str, visibility: &str) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/videos/{video_id}"))
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(json!({ "visibility": visibility }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+}
+
+/// The status and raw body (error bodies are plain text, not JSON).
+async fn get_by_id(app: &Router, video_id: &str, token: Option<&str>) -> (StatusCode, Vec<u8>) {
+    let mut req = Request::builder().uri(format!("/videos/{video_id}"));
+    if let Some(token) = token {
+        req = req.header("authorization", format!("Bearer {token}"));
+    }
+    let resp = app
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, body.to_vec())
+}
+
+#[tokio::test]
+async fn private_video_by_id_is_owner_only() {
+    let (app, token) = setup().await;
+    let other = seed_other_session().await;
+    let video_id = publish_video(&app, &token).await;
+    let (_, missing) = get_by_id(&app, &uuid::Uuid::new_v4().to_string(), None).await;
+
+    set_visibility(&app, &token, &video_id, "private").await;
+    let (status, body) = get_by_id(&app, &video_id, Some(&token)).await;
+    assert_eq!(status, StatusCode::OK, "owner reads their private video");
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["visibility"], "private");
+
+    for (who, caller) in [("anonymous", None), ("another user", Some(other.as_str()))] {
+        let (status, body) = get_by_id(&app, &video_id, caller).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{who} must not see it");
+        assert_eq!(body, missing, "{who} gets the same body as a missing video");
+    }
+    let (status, _) = get_by_id(&app, &video_id, Some("not-a-session")).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "an invalid token is anonymous"
+    );
+
+    set_visibility(&app, &token, &video_id, "unlisted").await;
+    let (status, _) = get_by_id(&app, &video_id, None).await;
+    assert_eq!(status, StatusCode::OK, "unlisted stays readable by link");
+
+    set_visibility(&app, &token, &video_id, "public").await;
+    let (status, _) = get_by_id(&app, &video_id, Some(&other)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/videos/{video_id}"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(resp.status().is_success());
+    let (status, _) = get_by_id(&app, &video_id, Some(&token)).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "deleted is gone even for the owner"
+    );
+}
+
+/// A stand-in identity that counts introspection calls and always fails them.
+async fn counting_broken_identity() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = calls.clone();
+    let app = Router::new().fallback(move || {
+        let counter = counter.clone();
+        async move {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), calls)
+}
+
+#[tokio::test]
+async fn get_by_id_asks_identity_only_for_private_and_survives_it_being_down() {
+    let (app, token) = setup().await;
+    let public_id = publish_video(&app, &token).await;
+    let private_id = publish_video(&app, &token).await;
+    set_visibility(&app, &token, &private_id, "private").await;
+
+    let (identity_url, calls) = counting_broken_identity().await;
+    let config = shared::config::ServiceConfig::from_env("video-catalog");
+    let db = shared::dynamo::create_client(&config).await;
+    let state = AppState {
+        feed: std::sync::Arc::new(video_catalog::feed::FeedService::new(
+            &identity_url,
+            None,
+            shared::cache::Cache::disabled(),
+            std::time::Duration::from_millis(200),
+        )),
+        auth: shared::auth::AuthClient::new(
+            &identity_url,
+            None,
+            std::time::Duration::from_millis(200),
+        ),
+        db,
+        events: shared::events::Publisher::disabled(),
+    };
+    let down = Router::new()
+        .route("/videos/{id}", get(handlers::get_video))
+        .with_state(state);
+
+    let (status, _) = get_by_id(&down, &public_id, Some(&token)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a public video never asks identity"
+    );
+
+    let (status, _) = get_by_id(&down, &private_id, Some(&token)).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "identity down: the owner is served as anonymous, not a 5xx"
+    );
+    assert!(calls.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+}

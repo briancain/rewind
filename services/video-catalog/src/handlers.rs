@@ -33,11 +33,23 @@ pub async fn create_video(
     Ok((StatusCode::CREATED, Json(video)))
 }
 
+/// `GET /videos/{id}`: public and unlisted videos to anyone with the id; a private video only to its
+/// owner, and the same 404 as a missing video to everyone else, so the record (title, description,
+/// manifest) never reaches another caller. Identity is asked only for a private video. When identity
+/// is down `caller` answers anonymous, so an owner briefly gets 404 on their own private video
+/// rather than a 5xx.
 pub async fn get_video(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(video_id): Path<String>,
 ) -> Result<Json<Video>, AppError> {
     let video = repo::get_video(&state.db, &video_id).await?;
+    if video.visibility == Visibility::Private {
+        let caller = state.auth.caller(&headers).await;
+        if caller.as_deref() != Some(video.channel_id.as_str()) {
+            return Err(AppError::NotFound("video not found".to_string()));
+        }
+    }
     Ok(Json(video))
 }
 

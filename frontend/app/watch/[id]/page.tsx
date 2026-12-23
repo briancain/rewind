@@ -22,8 +22,8 @@ const CDN_BASE = process.env.NEXT_PUBLIC_CDN_URL || "";
 
 // Fetch the video anonymously (a crawler has no session) with a short timeout so a slow/hung
 // catalog can't stall the unfurl response. `no-store` keeps the tags current after a title/thumb
-// edit. Any failure (404 for private-owner? no — private returns a row; 404 = missing/deleted,
-// or a network error) resolves to null → the builder falls back to the generic site card.
+// edit. Any failure (404 for a missing, deleted or private video, since this request has no
+// owner; or a network error) resolves to null and the builder falls back to the generic site card.
 async function fetchVideoMeta(id: string): Promise<VideoMetaInput | null> {
   try {
     const res = await fetch(`${UPSTREAMS.catalog}/videos/${encodeURIComponent(id)}`, {

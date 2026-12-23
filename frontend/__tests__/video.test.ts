@@ -3,7 +3,10 @@ import {
   shouldPollForReadiness,
   buildPlaybackErrorBeacon,
   buildHlsErrorBeacon,
+  hiddenFrom,
+  loadStateFor,
 } from "@/lib/video";
+import { ApiError } from "@/lib/api";
 
 describe("playbackState", () => {
   it("reports failed regardless of stream url", () => {
@@ -96,5 +99,24 @@ describe("buildHlsErrorBeacon", () => {
     const b = buildHlsErrorBeacon("vid-1", "x.m3u8", { fatal: true, type: "mediaError" });
     expect(b.error_code).toBeNull();
     expect(b.message).toBe("hls mediaError");
+  });
+});
+
+describe("watch page load state", () => {
+  it("maps catalog's 404 to unavailable and anything else to error", () => {
+    expect(loadStateFor(new ApiError(404, "video not found"))).toBe("unavailable");
+    expect(loadStateFor(new ApiError(503, "unavailable"))).toBe("error");
+    expect(loadStateFor(new ApiError(500, "boom"))).toBe("error");
+    expect(loadStateFor(new TypeError("Failed to fetch"))).toBe("error");
+  });
+
+  it("hides a private video from everyone but its owner", () => {
+    const priv = { visibility: "private", channel_id: "owner" };
+    expect(hiddenFrom(priv, "owner")).toBe(false);
+    expect(hiddenFrom(priv, "someone-else")).toBe(true);
+    expect(hiddenFrom(priv, undefined)).toBe(true);
+    for (const visibility of ["public", "unlisted"]) {
+      expect(hiddenFrom({ visibility, channel_id: "owner" }, undefined)).toBe(false);
+    }
   });
 });

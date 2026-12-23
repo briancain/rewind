@@ -7,7 +7,7 @@ import { svc } from "@/lib/api";
 import { fetchDisplayNames } from "@/lib/batch";
 import { useAuth, useRequireAuth } from "@/lib/auth";
 import { timeAgo } from "@/lib/format";
-import { playbackState, shouldPollForReadiness } from "@/lib/video";
+import { hiddenFrom, loadStateFor, playbackState, shouldPollForReadiness, type LoadState } from "@/lib/video";
 
 // Client-only: the player loads Media Chrome + hls-video-element web components, which register
 // custom elements on import and must not execute during SSR.
@@ -18,10 +18,12 @@ interface Stats { likes: number; dislikes: number; views: number; comment_count:
 interface Comment { comment_id: string; user_id: string; text: string; created_at: string; likes: number; }
 
 export default function WatchClient({ id }: { id: string }) {
-  const { user } = useAuth();
+  const { user, token } = useAuth();
   const requireAuth = useRequireAuth();
   const router = useRouter();
   const [meta, setMeta] = useState<VideoMeta | null>(null);
+  const [loadState, setLoadState] = useState<LoadState>("loading");
+  const [attempt, setAttempt] = useState(0);
   const [stats, setStats] = useState<Stats | null>(null);
   const [comments, setComments] = useState<Comment[]>([]);
   const [commentText, setCommentText] = useState("");
@@ -42,33 +44,63 @@ export default function WatchClient({ id }: { id: string }) {
     return b.created_at.localeCompare(a.created_at);
   });
 
+  // Catalog first. Everything else about the video (stats, comments, stream and thumbnail URLs)
+  // waits for its 200, so a caller catalog refuses never receives a private video's comments or
+  // streaming's "this video is private" answer. `token` is a dependency so signing in on the page
+  // re-asks catalog, which then answers the owner.
   useEffect(() => {
+    let cancelled = false;
+    setMeta(null);
+    setLoadState("loading");
+    setStats(null);
+    setComments([]);
+    setStreamUrl("");
+    setPosterUrl("");
+    setChannelName("");
     svc<VideoMeta>("catalog", `/videos/${id}`).then((m) => {
+      if (cancelled) return;
       setMeta(m);
+      setLoadState("ok");
       setEditTitle(m.title);
       setEditDesc(m.description);
       setEditGenre(m.genre || "");
       setEditTags((m.tags || []).join(", "));
       setEditVisibility(m.visibility || "public");
       svc<{ display_name: string }>("identity", `/users/${m.channel_id}`)
-        .then((u) => setChannelName(u.display_name))
+        .then((u) => !cancelled && setChannelName(u.display_name))
         .catch(() => {});
-    }).catch(() => {});
-    svc<Stats>("social", `/videos/${id}/stats`).then(setStats).catch(() => {});
+    }).catch((err) => {
+      if (!cancelled) setLoadState(loadStateFor(err));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [id, token, attempt]);
+
+  const visible = loadState === "ok" && !!meta && !hiddenFrom(meta, user?.user_id);
+
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    svc<Stats>("social", `/videos/${id}/stats`).then((s) => !cancelled && setStats(s)).catch(() => {});
     svc<{ comments: Comment[] }>("social", `/videos/${id}/comments`).then((r) => {
+      if (cancelled) return;
       setComments(r.comments);
       // One request for every commenter's display name.
       fetchDisplayNames(r.comments.map((c) => c.user_id))
-        .then((names) => setUserNames((prev) => ({ ...prev, ...names })))
+        .then((names) => !cancelled && setUserNames((prev) => ({ ...prev, ...names })))
         .catch(() => {});
     }).catch(() => {});
     svc<{ url: string }>("streaming", `/videos/${id}/stream-url`)
-      .then((r) => setStreamUrl(r.url))
-      .catch(() => setStreamUrl(""));
+      .then((r) => !cancelled && setStreamUrl(r.url))
+      .catch(() => !cancelled && setStreamUrl(""));
     svc<{ url: string }>("streaming", `/videos/${id}/thumbnail-url`)
-      .then((r) => setPosterUrl(r.url))
+      .then((r) => !cancelled && setPosterUrl(r.url))
       .catch(() => {});
-  }, [id]);
+    return () => {
+      cancelled = true;
+    };
+  }, [id, visible]);
 
   // While the video is still transcoding, streaming returns 409 (no manifest/asset yet). Poll for
   // readiness so playback starts automatically when the pipeline publishes it — instead of making
@@ -154,17 +186,35 @@ export default function WatchClient({ id }: { id: string }) {
     setEditing(false);
   }
 
-  if (!meta) return <p className="text-neutral-400">Loading...</p>;
-
-  if (meta.visibility === "private" && (!user || user.user_id !== meta.channel_id)) {
+  if (loadState === "error") {
     return (
       <div className="max-w-4xl mx-auto flex flex-col items-center justify-center gap-3 py-20">
-        <div className="text-4xl">🔒</div>
-        <p className="text-neutral-200 text-lg font-medium">This video is private</p>
-        <p className="text-neutral-500 text-sm">The owner has restricted access to this video.</p>
+        <div className="text-4xl">⚠</div>
+        <p className="text-neutral-200 text-lg font-medium">Couldn&apos;t load this video</p>
+        <button
+          onClick={() => setAttempt((n) => n + 1)}
+          className="text-sm border border-neutral-600 px-3 py-1 rounded hover:bg-neutral-800"
+        >
+          Try again
+        </button>
       </div>
     );
   }
+
+  // Signed in but `/me` hasn't answered yet: wait rather than flash "isn't available" at the owner.
+  if (meta && !visible && token && !user) return <p className="text-neutral-400">Loading...</p>;
+
+  if (loadState === "unavailable" || (meta && !visible)) {
+    return (
+      <div className="max-w-4xl mx-auto flex flex-col items-center justify-center gap-3 py-20">
+        <div className="text-4xl">🚫</div>
+        <p className="text-neutral-200 text-lg font-medium">This video isn&apos;t available</p>
+        <p className="text-neutral-500 text-sm">It may have been removed, or the owner has made it private.</p>
+      </div>
+    );
+  }
+
+  if (!meta) return <p className="text-neutral-400">Loading...</p>;
 
   const playback = playbackState(meta.status, !!streamUrl);
   const isFailed = playback === "failed";
