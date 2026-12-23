@@ -215,14 +215,14 @@ region-qualified (`rewind-dev-us-west-2-*`) so a second region's roles don't col
 | `scripts/status.sh` | Platform health snapshot (`REGION` selects the region) |
 | `scripts/invite.sh` | Generate registration invite codes |
 | `scripts/reindex.sh` | Seed/rebuild the OpenSearch index (in-cluster Job) |
-| `scripts/canary.sh` | Integration canary: `setup` / `shallow` / `deep` / `enable` / `disable` (CronJobs deploy **suspended** — schedules off until enabled) |
+| `scripts/canary.sh` | Integration canary: `setup` / `shallow` / `deep` / `enable` / `disable` (shallow runs hourly, deep daily) |
 | `scripts/redrive-transcode.sh` | Manually re-drive a video stranded in `processing` — the operator response to the `transcode-stuck-processing` alarm (the reconciler is detect + alarm only). Run it from the region that owns the raw upload |
 | `scripts/backfill-replication.sh` | One-time S3 Batch Replication job to seed objects that predate a new region's CRR rule |
 | `scripts/admin-reset-password.sh` | Break-glass password reset |
 
 ## Observability
 
-A global multi-region CloudWatch dashboard and per-region alarms (infra health, customer experience, search-index sync, cascade cleanup, replication, and the canary) route to an SNS email topic; container logs ship via the CloudWatch Observability addon. The [canary](docs/DESIGN.md) validates the live user journey end-to-end — the shallow tier runs on schedule in both regions (staggered), with the deep tier suspended pending vetting.
+A global multi-region CloudWatch dashboard and per-region alarms (infra health, customer experience, search-index sync, cascade cleanup, replication, and the canary) route to an SNS email topic; container logs ship via the CloudWatch Observability addon. The [canary](docs/DESIGN.md) validates the live user journey end-to-end — the shallow tier runs on schedule in both regions (staggered), and the deep tier once a day.
 
 ### Prometheus and Grafana
 
@@ -286,6 +286,18 @@ kubectl -n data create job --from=cronjob/trending trending-manual   # run trend
 ```
 
 Locally, `./scripts/dev.sh` runs analytics-ingest against LocalStack's Firehose, which writes the raw records to `s3://rewind-lake` (no Parquet).
+
+### Recommendations (up next)
+
+The recommendations service (namespace `discovery`) builds the watch page's "Up next" rail from the video's channel, this region's trending item and the recent feed, and answers only what catalog's `GET /videos?ids=` confirms is published and public (docs/DESIGN.md §10.21). It is anonymous and its only hard dependency is catalog. To ask it from inside the cluster, and to run its drills:
+
+```bash
+kubectl -n web exec -i deploy/frontend -c frontend -- node -e \
+  "fetch('http://recommendations.discovery.svc.cluster.local:3000/recommendations?video_id=<id>').then(r => r.text()).then(console.log)"
+REGION=us-west-2 ./scripts/recommendations-drill.sh social-deny   # or trending-deny, catalog-delay, catalog-abort, pod-kill, overload
+```
+
+Locally, `./scripts/dev.sh` runs it on port 8088, and `./scripts/seed-local.sh` writes a trending item for the seeded videos.
 
 ## Continuous Integration
 

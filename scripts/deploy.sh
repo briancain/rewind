@@ -22,7 +22,7 @@ LOG_FILE="${DEPLOY_LOG:-/tmp/rewind-deploy-${REGION}-$(date +%Y%m%d-%H%M%S).log}
 exec > >(tee -a "$LOG_FILE") 2>&1
 echo "▶ Logging to $LOG_FILE"
 
-SERVICES=(identity video-catalog upload transcode streaming social search delete-cleanup)
+SERVICES=(identity video-catalog recommendations upload transcode streaming social search delete-cleanup)
 
 echo "▶ Reading Terraform outputs..."
 TF_OUT=$(cd "$TF_DIR" && terraform output -json)
@@ -74,6 +74,9 @@ DOMAIN=$(tf "['domain']['value']")
 ANALYTICS_STREAM=$(tf "['analytics_stream_name']['value']")
 ANALYTICS_WORKGROUP=$(tf "['analytics_workgroup']['value']")
 ANALYTICS_DATABASE=$(tf "['analytics_database']['value']")
+# The canary's private and unlisted fixtures (docs/DESIGN.md §10.21).
+FIXTURE_PRIVATE=$(tf "['canary_fixtures']['value']['private']")
+FIXTURE_UNLISTED=$(tf "['canary_fixtures']['value']['unlisted']")
 
 # Content-CDN distribution id, read from the separate infra/cdn stack (a single global distribution).
 # deploy.sh runs BEFORE the cdn stack on a fresh bootstrap, and the env can't read the cdn stack's
@@ -134,6 +137,7 @@ role_arn() { tf "['service_role_arns']['value']['$1']"; }
 # current primary.
 IDENTITY_URL=$(svc_url identity)
 SOCIAL_URL=$(svc_url social)
+CATALOG_URL=$(svc_url video-catalog)
 VALKEY_HOST="valkey-haproxy.$(ns valkey).svc.cluster.local"
 # RabbitMQ (docs/DESIGN.md §10.19). Each publisher or consumer logs in as its own broker user; its
 # password is in the Secret Terraform writes into its namespace (helm/values/<svc>.yaml).
@@ -181,6 +185,14 @@ for svc in "${SERVICES[@]}"; do
         --set "env[5].name=VALKEY_USERNAME,env[5].value=video-catalog"
         --set "env[6].name=AMQP_HOST,env[6].value=${AMQP_HOST}"
         --set "env[7].name=AMQP_USERNAME,env[7].value=video-catalog"
+      ) ;;
+    recommendations)
+      # Anonymous: it calls catalog and social without a token and reads only the trending table.
+      SETS+=(
+        --set "env[0].name=TABLE_PREFIX,env[0].value=${TABLE_PREFIX}"
+        --set "env[1].name=AWS_DEFAULT_REGION,env[1].value=${REGION}"
+        --set "env[2].name=CATALOG_URL,env[2].value=${CATALOG_URL}"
+        --set "env[3].name=SOCIAL_URL,env[3].value=${SOCIAL_URL}"
       ) ;;
     upload)
       SETS+=(
@@ -341,6 +353,7 @@ helm upgrade --install frontend "$ROOT/helm/rewind-service" \
   --set "env[3].name=STREAMING_URL,env[3].value=$(svc_url streaming)" \
   --set "env[4].name=SOCIAL_URL,env[4].value=$(svc_url social)" \
   --set "env[5].name=SEARCH_URL,env[5].value=$(svc_url search)" \
+  --set "env[6].name=RECOMMENDATIONS_URL,env[6].value=$(svc_url recommendations)" \
   --wait --timeout 300s
 
 # --- Canary ---
@@ -375,6 +388,9 @@ helm upgrade --install canary "$ROOT/helm/canary" \
   --set endpoints.streaming="$(svc_url streaming)" \
   --set endpoints.social="$(svc_url social)" \
   --set endpoints.search="$(svc_url search)" \
+  --set endpoints.recommendations="$(svc_url recommendations)" \
+  --set fixtures.private="$FIXTURE_PRIVATE" \
+  --set fixtures.unlisted="$FIXTURE_UNLISTED" \
   --set mesh.revisionTag="$MESH_TAG" \
   --set events.host="$AMQP_HOST"
 

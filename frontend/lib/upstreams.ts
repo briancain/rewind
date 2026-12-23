@@ -19,14 +19,30 @@ export const UPSTREAMS = {
   streaming: process.env.STREAMING_URL || "http://localhost:8083",
   social: process.env.SOCIAL_URL || "http://localhost:8084",
   search: process.env.SEARCH_URL || "http://localhost:8085",
+  recommendations: process.env.RECOMMENDATIONS_URL || "http://localhost:8088",
 } as const;
 
 export type ServiceName = keyof typeof UPSTREAMS;
 
 /**
+ * Request headers forwarded upstream, as an allowlist rather than a denylist.
+ *
+ * `authorization` carries the caller's own session token, which the services authorize against.
+ * recommendations is anonymous by design and never gets it. Everything else is dropped on purpose,
+ * notably `cookie` (which holds the load balancer's auth session; the services are token-based and
+ * have no use for it) and the `x-amzn-oidc-*` headers the load balancer injects. Forwarding
+ * credentials a downstream doesn't consume only widens exposure.
+ */
+export function forwardedRequestHeaders(service: ServiceName): readonly string[] {
+  return service === "recommendations"
+    ? ["content-type", "accept"]
+    : ["authorization", "content-type", "accept"];
+}
+
+/**
  * Allowlist guard. The proxy reads the service name out of the request path, so without this it
  * would be a server-side request forgery primitive — any caller could name an arbitrary upstream.
- * Only these six keys resolve to an address; anything else is a 404 before any fetch happens.
+ * Only these keys resolve to an address; anything else is a 404 before any fetch happens.
  *
  * Uses `hasOwnProperty` rather than `in` so inherited `Object.prototype` keys (`constructor`,
  * `toString`, …) can't be smuggled through as service names.

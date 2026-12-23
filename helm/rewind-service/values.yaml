@@ -75,9 +75,12 @@ mesh:
   metricsCallers:
     - monitoring/kps-prometheus
   # Read routes the mesh retries (one retry layer: the apps don't retry). Each:
-  # {name, method, path (exact, query string ignored), attempts, perTryTimeout, timeout}.
+  # {name, method, path (exact), queryParams (optional Istio match), attempts, perTryTimeout,
+  # timeout}.
   # Other routes keep Istio's default retry, which only fires when no request was sent.
   retryRoutes: []
+  # Drills only: {source: <app label>, fault: <Istio HTTPFaultInjection>}. Unset otherwise.
+  faults: null
   retryOn: connect-failure,gateway-error
   # DestinationRule for callers of this service.
   retryBudget:

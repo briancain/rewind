@@ -63,6 +63,11 @@ output "service_namespaces" {
   value       = local.service_namespaces
 }
 
+output "canary_fixtures" {
+  description = "Video ids of the canary's private and unlisted fixtures in this Region"
+  value       = local.canary_fixtures
+}
+
 output "public_subnet_cidrs" {
   description = "The load balancer's subnets: the only sources allowed plaintext to the frontend in the mesh"
   value       = module.vpc.public_subnet_cidrs

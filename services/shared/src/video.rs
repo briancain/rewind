@@ -96,6 +96,10 @@ impl std::str::FromStr for Visibility {
     }
 }
 
+/// How many of a Region's trending entries the recommendations rail considers. Shared so the
+/// canary knows whether a video in trending would reach the rail's candidates.
+pub const RECOMMENDATIONS_TRENDING_CONSIDERED: usize = 20;
+
 #[cfg(test)]
 mod tests {
     use super::*;

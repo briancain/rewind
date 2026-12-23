@@ -1088,3 +1088,140 @@ async fn get_by_id_asks_identity_only_for_private_and_survives_it_being_down() {
     );
     assert!(calls.load(std::sync::atomic::Ordering::SeqCst) >= 1);
 }
+
+/// Put a raw videos item, so the predicate sees exactly the attributes under test.
+async fn put_raw_video(id: &str, status: Option<&str>, visibility: Option<&str>) {
+    use aws_sdk_dynamodb::types::AttributeValue as A;
+    let config = shared::config::ServiceConfig::from_env("video-catalog");
+    let db = shared::dynamo::create_client(&config).await;
+    let mut item = std::collections::HashMap::from([
+        ("video_id".to_string(), A::S(id.to_string())),
+        ("channel_id".to_string(), A::S("raw-channel".to_string())),
+        ("title".to_string(), A::S(format!("raw {id}"))),
+        (
+            "created_at".to_string(),
+            A::S("2026-12-01T00:00:00Z".to_string()),
+        ),
+    ]);
+    if let Some(s) = status {
+        item.insert("status".to_string(), A::S(s.to_string()));
+    }
+    if let Some(v) = visibility {
+        item.insert("visibility".to_string(), A::S(v.to_string()));
+    }
+    shared::dynamo::put_item(&db, &shared::tables::table("videos"), item)
+        .await
+        .unwrap();
+}
+
+async fn batch(app: &Router, ids: &str, token: Option<&str>) -> (StatusCode, Value) {
+    let mut req = Request::builder().uri(format!("/videos?ids={ids}"));
+    if let Some(token) = token {
+        req = req.header("authorization", format!("Bearer {token}"));
+    }
+    let resp = app
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+fn batch_ids(body: &Value) -> Vec<String> {
+    body["videos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["video_id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn batch_by_ids_returns_only_published_public_in_request_order() {
+    let (app, token) = setup().await;
+    let statuses = [
+        None,
+        Some("published"),
+        Some("draft"),
+        Some("processing"),
+        Some("failed"),
+        Some("deleted"),
+        Some("Published"),
+    ];
+    let visibilities = [
+        None,
+        Some("public"),
+        Some("private"),
+        Some("unlisted"),
+        Some("PUBLIC"),
+    ];
+    let mut expected = Vec::new();
+    let mut all = Vec::new();
+    for (i, s) in statuses.iter().enumerate() {
+        for (j, v) in visibilities.iter().enumerate() {
+            let id = format!("raw-{i}-{j}-{}", uuid::Uuid::new_v4());
+            put_raw_video(&id, *s, *v).await;
+            if *s == Some("published") && *v == Some("public") {
+                expected.push(id.clone());
+            }
+            all.push(id);
+        }
+    }
+    all.reverse();
+    expected.reverse();
+    all.push("missing-id".to_string());
+    let (status, body) = batch(&app, &all.join(","), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(batch_ids(&body), expected);
+    let card = &body["videos"][0];
+    assert_eq!(card["status"], "published");
+    assert_eq!(card["visibility"], "public");
+    for field in [
+        "channel_id",
+        "title",
+        "thumbnail_url",
+        "duration_seconds",
+        "created_at",
+    ] {
+        assert!(card.get(field).is_some(), "{field}");
+    }
+    for field in ["description", "manifest_url", "tags"] {
+        assert!(card.get(field).is_none(), "{field} leaked");
+    }
+
+    let (_, owner_view) = batch(&app, &all.join(","), Some(&token)).await;
+    assert_eq!(owner_view, body, "the caller changes nothing");
+}
+
+#[tokio::test]
+async fn batch_by_ids_drops_a_video_made_private_at_once() {
+    let (app, token) = setup().await;
+    let video_id = publish_video(&app, &token).await;
+    let (_, body) = batch(&app, &video_id, None).await;
+    assert_eq!(batch_ids(&body), std::slice::from_ref(&video_id));
+    set_visibility(&app, &token, &video_id, "private").await;
+    let (_, body) = batch(&app, &video_id, None).await;
+    assert!(batch_ids(&body).is_empty());
+    let (_, body) = batch(&app, &video_id, Some(&token)).await;
+    assert!(batch_ids(&body).is_empty(), "not even for the owner");
+}
+
+#[tokio::test]
+async fn batch_by_ids_rejects_bad_requests() {
+    let (app, _) = setup().await;
+    let too_many: Vec<String> = (0..=100).map(|i| format!("x{i}")).collect();
+    let (status, _) = batch(&app, &too_many.join(","), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = batch(&app, "a&channel_id=b", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = batch(&app, "", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(batch_ids(&body).is_empty());
+}

@@ -46,12 +46,21 @@ endpoints:
   streaming: ""
   social: ""
   search: ""
+  recommendations: ""
+
+# This Region's never-deleted private and unlisted test videos (docs/DESIGN.md §10.21). deploy.sh
+# sets them from the env root's canary_fixtures output, which also scopes the canary's read access
+# to them. Empty skips the checks that need them.
+fixtures:
+  private: ""
+  unlisted: ""
 
 # One CronJob per tier. shallow = cheap read-only hourly liveness; deep = daily full journey + cascade
 # verify. suspend is PER TIER:
 #   - shallow runs on schedule (read-only, low cost) — enabled.
-#   - deep stays SUSPENDED until explicitly vetted — it does a mutating upload + MediaConvert run, so
-#     it's gated to avoid cost/alarm noise. On-demand runs (`scripts/canary.sh deep`) still work.
+#   - deep runs daily. It initiates one upload and never completes it, so nothing is transcoded; the
+#     raw bucket aborts the incomplete upload. It also rewrites the fixtures and records their views,
+#     so the nightly trending job keeps ranking them. On-demand runs (`scripts/canary.sh deep`) work too.
 #
 # Schedules are STAGGERED PER REGION so multi-region canaries never fire at the same time. Kubernetes
 # CronJobs have no native jitter/randomized-start field (kubernetes/kubernetes#91652 — open since
@@ -67,7 +76,7 @@ jobs:
       us-east-2: "30 * * * *" # half past — decorrelated from us-west-2
   deep:
     tier: deep
-    suspend: true
+    suspend: false
     schedule: "17 6 * * *" # fallback (single-region)
     scheduleByRegion:
       us-west-2: "17 6 * * *"  # 06:17 UTC

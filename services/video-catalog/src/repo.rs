@@ -85,6 +85,64 @@ pub async fn get_video(db: &Client, video_id: &str) -> Result<Video, AppError> {
     Ok(video)
 }
 
+/// A video as `GET /videos?ids=` returns it: what a card on another page needs. `status` and
+/// `visibility` are always `published` and `public` here; they are included so a caller can check.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct Card {
+    pub video_id: String,
+    pub channel_id: String,
+    pub title: String,
+    pub thumbnail_url: Option<String>,
+    pub duration_seconds: Option<f64>,
+    pub created_at: String,
+    pub status: String,
+    pub visibility: String,
+}
+
+/// Whether a raw item may be shown as a card to anyone: `status` exactly `published` and
+/// `visibility` exactly `public`. A missing or unknown value excludes it (unlike `parse_video`,
+/// which reads a missing visibility as public).
+pub fn is_public_card(item: &HashMap<String, AttributeValue>) -> bool {
+    let attr = |name: &str| {
+        item.get(name)
+            .and_then(|v| v.as_s().ok())
+            .map(String::as_str)
+    };
+    attr("status") == Some("published") && attr("visibility") == Some("public")
+}
+
+/// The published, public videos among `ids`, in the order asked. Strongly consistent, so a video
+/// made private in this Region drops out at once. Whole items are read (`status` is a DynamoDB
+/// reserved word, so a projection would need placeholders the batch helper doesn't take).
+pub async fn public_cards(db: &Client, ids: &[String]) -> Result<Vec<Card>, AppError> {
+    let keys = ids
+        .iter()
+        .map(|id| HashMap::from([("video_id".to_string(), AttributeValue::S(id.clone()))]))
+        .collect();
+    let items =
+        shared::dynamo::batch_get_consistent(db, &shared::tables::table("videos"), keys).await?;
+    let cards = items
+        .iter()
+        .filter(|item| is_public_card(item))
+        .map(|item| {
+            let v = parse_video(item);
+            Card {
+                video_id: v.video_id,
+                channel_id: v.channel_id,
+                title: v.title,
+                thumbnail_url: v.thumbnail_url,
+                duration_seconds: v.duration_seconds,
+                created_at: v.created_at,
+                status: "published".to_string(),
+                visibility: "public".to_string(),
+            }
+        })
+        .collect();
+    Ok(shared::dynamo::in_request_order(ids, cards, |c| {
+        &c.video_id
+    }))
+}
+
 pub async fn list_by_channel(db: &Client, channel_id: &str) -> Result<Vec<Video>, AppError> {
     let items = shared::dynamo::query_by_index(
         db,

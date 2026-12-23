@@ -28,6 +28,8 @@ pub struct VideoView {
     pub status: String,
     #[serde(default)]
     pub visibility: String,
+    #[serde(default)]
+    pub genre: String,
     /// Added by the catalog's feed; absent on other endpoints and when its lookup failed.
     #[serde(default)]
     pub channel_name: Option<String>,
@@ -40,6 +42,26 @@ pub struct Feed {
     pub videos: Vec<VideoView>,
     /// True when the catalog served the feed without names or view counts.
     #[serde(default)]
+    pub degraded: bool,
+}
+
+/// catalog's `GET /videos?ids=`.
+#[derive(Debug, Deserialize)]
+pub struct VideoBatch {
+    pub videos: Vec<VideoView>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RailVideo {
+    pub video_id: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// recommendations' `GET /recommendations`.
+#[derive(Debug, Deserialize)]
+pub struct Rail {
+    pub videos: Vec<RailVideo>,
     pub degraded: bool,
 }
 

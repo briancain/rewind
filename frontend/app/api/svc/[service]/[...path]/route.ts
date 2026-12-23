@@ -11,21 +11,11 @@
 // the caller's bearer token, which is forwarded unchanged.
 
 import { NextRequest } from "next/server";
-import { UPSTREAMS, isServiceName, upstreamPath } from "@/lib/upstreams";
+import { UPSTREAMS, forwardedRequestHeaders, isServiceName, upstreamPath } from "@/lib/upstreams";
 import { proxyRouteLabel, recordRequest } from "@/lib/metrics";
 
 // Never cache or statically evaluate a proxied API response.
 export const dynamic = "force-dynamic";
-
-/**
- * Request headers forwarded upstream, as an allowlist rather than a denylist.
- *
- * `authorization` carries the caller's own session token, which the services authorize against.
- * Everything else is dropped on purpose — notably `cookie` (which holds the load balancer's auth
- * session; the services are token-based and have no use for it) and the `x-amzn-oidc-*` headers the
- * load balancer injects. Forwarding credentials a downstream doesn't consume only widens exposure.
- */
-const FORWARDED_REQUEST_HEADERS = ["authorization", "content-type", "accept"] as const;
 
 /** Response headers passed back to the browser. The body's type matters; upstream hop-by-hop and
  *  caching headers do not, and `cache-control` is set explicitly below.
@@ -69,7 +59,7 @@ async function proxy(req: NextRequest, ctx: ProxyContext): Promise<Response> {
   const target = `${UPSTREAMS[service]}/${suffix}${req.nextUrl.search}`;
 
   const headers = new Headers();
-  for (const name of FORWARDED_REQUEST_HEADERS) {
+  for (const name of forwardedRequestHeaders(service)) {
     const value = req.headers.get(name);
     if (value) headers.set(name, value);
   }

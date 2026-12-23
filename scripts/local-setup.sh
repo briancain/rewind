@@ -63,6 +63,12 @@ $DDB create-table --table-name view_history \
   --global-secondary-indexes '[{"IndexName":"video-id-index","KeySchema":[{"AttributeName":"video_id","KeyType":"HASH"}],"Projection":{"ProjectionType":"KEYS_ONLY"},"ProvisionedThroughput":{"ReadCapacityUnits":5,"WriteCapacityUnits":5}}]' \
   --provisioned-throughput ReadCapacityUnits=5,WriteCapacityUnits=5 2>/dev/null && echo "  view_history ✓" || echo "  view_history (exists)"
 
+# One item per Region, written by the nightly trending job; recommendations reads it.
+$DDB create-table --table-name trending \
+  --attribute-definitions AttributeName=region,AttributeType=S \
+  --key-schema AttributeName=region,KeyType=HASH \
+  --provisioned-throughput ReadCapacityUnits=5,WriteCapacityUnits=5 2>/dev/null && echo "  trending ✓" || echo "  trending (exists)"
+
 echo ""
 echo "Creating S3 buckets..."
 $S3 s3 mb s3://rewind-raw 2>/dev/null && echo "  rewind-raw ✓" || echo "  rewind-raw (exists)"

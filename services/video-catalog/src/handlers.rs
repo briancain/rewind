@@ -1,6 +1,7 @@
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
     Json,
 };
 use shared::error::AppError;
@@ -53,11 +54,23 @@ pub async fn get_video(
     Ok(Json(video))
 }
 
+/// `GET /videos`: a channel's videos (`?channel_id=`), the published, public videos among a list
+/// of ids (`?ids=`), or the public catalog.
 pub async fn list_videos(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
-) -> Result<Json<VideoList>, AppError> {
+) -> Result<Response, AppError> {
+    if let Some(raw) = params.get("ids") {
+        if params.contains_key("channel_id") {
+            return Err(AppError::BadRequest(
+                "ids and channel_id can't be combined".to_string(),
+            ));
+        }
+        let ids = shared::validate::id_list("ids", raw, shared::validate::MAX_BATCH_IDS)?;
+        let videos = repo::public_cards(&state.db, &ids).await?;
+        return Ok(Json(CardList { videos }).into_response());
+    }
     let mut videos = if let Some(channel_id) = params.get("channel_id") {
         // `channel_id` is the channel-index key condition — an empty value is a client error, not a
         // server fault (`?channel_id=` otherwise reached DynamoDB and became a 500).
@@ -75,7 +88,13 @@ pub async fn list_videos(
             .is_listable_to(&v.channel_id, caller.as_deref())
     });
 
-    Ok(Json(VideoList { videos }))
+    Ok(Json(VideoList { videos }).into_response())
+}
+
+/// The `?ids=` answer. Never depends on the caller: owners get the same answer as anyone.
+#[derive(serde::Serialize)]
+struct CardList {
+    videos: Vec<repo::Card>,
 }
 
 /// `GET /videos/feed`: public videos, newest first, each with its channel name and view count.

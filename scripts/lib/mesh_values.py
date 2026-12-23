@@ -29,10 +29,16 @@ CALLERS = {
     "video-catalog": [
         {"sources": EDGE},
         {"sources": ["fortio"], "methods": ["GET"], "paths": ["/videos/feed"]},
+        # Anonymous reads only: the batch check, channel listings and the feed.
+        {"sources": ["recommendations"], "methods": ["GET"], "paths": ["/videos", "/videos/feed"]},
+    ],
+    "recommendations": [
+        {"sources": EDGE},
+        {"sources": ["fortio"], "methods": ["GET"], "paths": ["/recommendations"]},
     ],
     "social": [
         {"sources": EDGE},
-        {"sources": ["video-catalog", "fortio"], "methods": ["GET"], "paths": ["/stats"]},
+        {"sources": ["video-catalog", "recommendations", "fortio"], "methods": ["GET"], "paths": ["/stats"]},
         {"sources": ["fortio"], "methods": ["GET"], "paths": ["/history"]},
     ],
     "upload": [{"sources": EDGE}],
@@ -57,6 +63,15 @@ RETRY_ROUTES = {
         {"name": "users", "method": "GET", "path": "/users", **RETRY},
     ],
     "social": [{"name": "stats", "method": "GET", "path": "/stats", **RETRY}],
+    # Only the batch check (`?ids=`): channel listings and the full catalog keep no timeout.
+    "video-catalog": [
+        {"name": "ids", "method": "GET", "path": "/videos", "queryParams": {"ids": {"regex": ".+"}}, **RETRY},
+    ],
+    # One try for a whole answer, above its own 1 s deadline on a cache miss.
+    "recommendations": [
+        {"name": "recommendations", "method": "GET", "path": "/recommendations",
+         "attempts": 1, "perTryTimeout": "1.2s", "timeout": "1.2s"},
+    ],
 }
 
 

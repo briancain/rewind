@@ -17,6 +17,7 @@ pub struct Endpoints {
     pub streaming: String,
     pub social: String,
     pub search: String,
+    pub recommendations: String,
 }
 
 impl Endpoints {
@@ -30,6 +31,7 @@ impl Endpoints {
             streaming: format!("https://streaming.{d}"),
             social: format!("https://social.{d}"),
             search: format!("https://search.{d}"),
+            recommendations: format!("https://recommendations.{d}"),
         }
     }
 
@@ -61,6 +63,7 @@ impl Endpoints {
             streaming: get("CANARY_STREAMING_URL"),
             social: get("CANARY_SOCIAL_URL"),
             search: get("CANARY_SEARCH_URL"),
+            recommendations: get("CANARY_RECOMMENDATIONS_URL"),
         };
         if missing.is_empty() {
             Ok(endpoints)
@@ -81,11 +84,12 @@ impl Endpoints {
             streaming: "http://localhost:8083".into(),
             social: "http://localhost:8084".into(),
             search: "http://localhost:8085".into(),
+            recommendations: "http://localhost:8088".into(),
         }
     }
 
-    /// All six base URLs, for iterating health checks.
-    pub fn all(&self) -> [(&'static str, &str); 6] {
+    /// Every base URL, for iterating health checks.
+    pub fn all(&self) -> [(&'static str, &str); 7] {
         [
             ("identity", &self.identity),
             ("catalog", &self.catalog),
@@ -93,7 +97,36 @@ impl Endpoints {
             ("streaming", &self.streaming),
             ("social", &self.social),
             ("search", &self.search),
+            ("recommendations", &self.recommendations),
         ]
+    }
+}
+
+/// The canary's never-deleted test videos in this Region (docs/DESIGN.md §10.21): one private,
+/// one unlisted, both published and owned by the canary owner. The deep tier writes them; every
+/// run checks catalog and the rail never hand them out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fixtures {
+    pub private: String,
+    pub unlisted: String,
+}
+
+impl Fixtures {
+    /// Both ids from `CANARY_FIXTURE_PRIVATE_ID` and `CANARY_FIXTURE_UNLISTED_ID`, or `None`.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let get = |key: &str| {
+            lookup(key)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        Some(Self {
+            private: get("CANARY_FIXTURE_PRIVATE_ID")?,
+            unlisted: get("CANARY_FIXTURE_UNLISTED_ID")?,
+        })
+    }
+
+    pub fn ids(&self) -> [&str; 2] {
+        [&self.private, &self.unlisted]
     }
 }
 
@@ -145,6 +178,8 @@ pub struct CanaryConfig {
     pub raw_bucket: String,
     /// RabbitMQ, for the event checks; `None` (no `AMQP_HOST`) skips them, as locally without a broker.
     pub events: Option<shared::events::EventsConfig>,
+    /// The private and unlisted test videos; `None` skips the checks that need them.
+    pub fixtures: Option<Fixtures>,
 }
 
 fn env_bool(key: &str, default: bool) -> bool {
@@ -223,6 +258,7 @@ impl CanaryConfig {
             video_bucket: env_or("VIDEO_BUCKET", "rewind-videos"),
             raw_bucket: env_or("RAW_BUCKET", "rewind-raw"),
             events: shared::events::EventsConfig::from_env(),
+            fixtures: Fixtures::from_lookup(|key| std::env::var(key).ok()),
         })
     }
 
@@ -310,6 +346,9 @@ mod tests {
             "CANARY_STREAMING_URL" => "http://streaming.media.svc.cluster.local:3000",
             "CANARY_SOCIAL_URL" => "http://social.engagement.svc.cluster.local:3000",
             "CANARY_SEARCH_URL" => " http://search.discovery.svc.cluster.local:3000 ",
+            "CANARY_RECOMMENDATIONS_URL" => {
+                "http://recommendations.discovery.svc.cluster.local:3000"
+            }
             _ => return None,
         };
         Some(url.to_string())
@@ -345,8 +384,28 @@ mod tests {
     }
 
     #[test]
-    fn all_lists_six_services() {
-        assert_eq!(Endpoints::local().all().len(), 6);
+    fn all_lists_every_service() {
+        assert_eq!(Endpoints::local().all().len(), 7);
+    }
+
+    #[test]
+    fn fixtures_need_both_ids() {
+        let both = |key: &str| match key {
+            "CANARY_FIXTURE_PRIVATE_ID" => Some(" p ".to_string()),
+            "CANARY_FIXTURE_UNLISTED_ID" => Some("u".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            Fixtures::from_lookup(both),
+            Some(Fixtures {
+                private: "p".into(),
+                unlisted: "u".into()
+            })
+        );
+        assert_eq!(
+            Fixtures::from_lookup(|key| both(key).filter(|_| key.contains("PRIVATE"))),
+            None
+        );
     }
 
     #[test]
@@ -369,6 +428,7 @@ mod tests {
             video_bucket: "rewind-videos".into(),
             raw_bucket: "rewind-raw".into(),
             events: None,
+            fixtures: None,
         };
         assert_eq!(
             cfg.manifest_url("abc"),
@@ -396,6 +456,7 @@ mod tests {
             video_bucket: "rewind-videos".into(),
             raw_bucket: "rewind-raw".into(),
             events: None,
+            fixtures: None,
         };
         let email = cfg.ephemeral_email("run123");
         assert_eq!(email, "canary-run123@canary.invalid");
@@ -422,6 +483,7 @@ mod tests {
             video_bucket: "rewind-videos".into(),
             raw_bucket: "rewind-raw".into(),
             events: None,
+            fixtures: None,
         }
     }
 

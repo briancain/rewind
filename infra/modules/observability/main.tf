@@ -64,7 +64,7 @@ locals {
 
   # HTTP request-serving services (exclude the queue-driven workers transcode/delete-cleanup, which
   # have no request path). Used for the per-service latency filters/alarms.
-  request_serving_services = ["identity", "video-catalog", "upload", "streaming", "social", "search"]
+  request_serving_services = ["identity", "video-catalog", "upload", "streaming", "social", "search", "recommendations"]
   # Per replicated bucket: the source/destination bucket names + rule id used as the S3 replication
   # metric dimensions (SourceBucket / DestinationBucket / RuleId). Rule ids match regional-data's CRR
   # rules ("<bucket>-to-<peer_region>"). Empty map when CRR is off → no alarms created.
@@ -229,7 +229,7 @@ locals {
 # --- Log Metric Filters ---
 
 resource "aws_cloudwatch_log_metric_filter" "service_5xx" {
-  for_each = toset(["identity", "video-catalog", "upload", "streaming", "social", "search", "transcode"])
+  for_each = toset(["identity", "video-catalog", "upload", "streaming", "social", "search", "transcode", "recommendations"])
 
   name           = "${var.name}-${each.key}-5xx"
   log_group_name = var.log_group_prefix
@@ -1329,6 +1329,23 @@ resource "aws_cloudwatch_metric_alarm" "video_catalog_broken" {
   tags                = var.tags
 }
 
+# recommendations answers 503 when catalog can't confirm its cards, or when it sheds load. The watch
+# page hides the rail then, so this is a ticket, not a page.
+resource "aws_cloudwatch_metric_alarm" "recommendations_broken" {
+  alarm_name          = "${var.name}-recommendations-broken"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "recommendations-5xx-count"
+  namespace           = "${var.name}/Services"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = 3
+  alarm_description   = "recommendations 5xx > 3 in 5 minutes (the up next rail is hidden)"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  treat_missing_data  = "notBreaching"
+  tags                = var.tags
+}
+
 # streaming had only 404 alarms (playback/thumbnail), not a 5xx alarm.
 resource "aws_cloudwatch_metric_alarm" "streaming_broken" {
   alarm_name          = "${var.name}-streaming-broken"
@@ -1488,6 +1505,35 @@ resource "aws_cloudwatch_metric_alarm" "canary_stale" {
   dimensions = {
     Tier   = each.key
     Region = var.region
+  }
+
+  tags = var.tags
+}
+
+# A shallow step that needs the canary's fixtures, or a fixture in trending, is skipped rather than
+# passed when they're missing (services/canary/src/rail.rs). A skip now and then is normal (before
+# the first deep run, or until the nightly job ranks a fixture). Skipped in nearly every hourly run
+# for 3 days means the check has silently stopped running.
+resource "aws_cloudwatch_metric_alarm" "canary_step_skipped" {
+  for_each = toset(["catalog-batch", "recommendations-fixtures", "recommendations-trending"])
+
+  alarm_name          = "${var.name}-canary-${each.key}-skipped"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 3
+  datapoints_to_alarm = 3
+  metric_name         = "StepSkipped"
+  namespace           = "Rewind/Canary"
+  period              = 86400
+  statistic           = "Sum"
+  threshold           = 20
+  alarm_description   = "Shallow canary step ${each.key} in ${var.region} skipped in nearly every run for 3 days — its fixtures are missing or never reach trending"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    Tier   = "shallow"
+    Region = var.region
+    Step   = each.key
   }
 
   tags = var.tags

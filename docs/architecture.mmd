@@ -51,6 +51,7 @@ flowchart TB
                 STR1["streaming<br/>HLS / private-MP4 presign"]:::svc
                 SOC1["social<br/>comments · reactions · stats"]:::svc
                 SRCH1["search<br/>query API + reindex Job"]:::svc
+                REC1["recommendations<br/>up next rail · anonymous"]:::svc
             end
             subgraph WRK1["Event-driven workers (SQS consumers)"]
                 direction LR
@@ -63,7 +64,7 @@ flowchart TB
                 direction LR
                 TREC1["transcode<br/>reconcile"]:::cron
                 DREC1["delete-cleanup<br/>reconcile"]:::cron
-                CAN1["canary<br/>shallow · deep(suspended)<br/>blackbox → public *.domain"]:::cron
+                CAN1["canary<br/>shallow hourly · deep daily<br/>blackbox → public *.domain"]:::cron
             end
         end
 
@@ -121,6 +122,9 @@ flowchart TB
     STR1 --> DDB
     UPL1 --> DDB
     SRCH1 -->|query| OS1
+    FE1 -->|up next| REC1
+    REC1 -->|"public cards (?ids=)"| CAT1
+    REC1 -->|trending item| DDB
     STR1 -->|presign MP4| VID1
     UPL1 -->|presign| RAW1
 

@@ -32,8 +32,8 @@ npm test            # jest
   → Most of the Next.js "breaking changes" warning above concerns server features we barely use,
     but still read the bundled docs before reaching for any new Next API.
 - **API access goes through `lib/api.ts`.** Use `svc(service, path, options?)` — `service` is one
-  of `identity | catalog | upload | streaming | social | search`, each a separate backend with its
-  own base URL. It attaches the bearer token and parses JSON. Don't hand-roll `fetch`.
+  of `identity | catalog | upload | streaming | social | search | recommendations`, each a
+  separate backend with its own base URL. It attaches the bearer token and parses JSON. Don't hand-roll `fetch`.
 - **Per-service base URLs come from `NEXT_PUBLIC_*` env vars**, which Next inlines at **build
   time**. `deploy.sh` passes them as Docker `--build-arg`s (not runtime env) — if you add a new
   one, wire it in `docker/Dockerfile.frontend` + `deploy.sh`, not just at runtime.

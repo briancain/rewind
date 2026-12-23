@@ -150,6 +150,26 @@ pub async fn batch_get(
     keys: Vec<HashMap<String, AttributeValue>>,
     projection: Option<&str>,
 ) -> Result<Vec<HashMap<String, AttributeValue>>, AppError> {
+    batch_read(client, table, keys, projection, false).await
+}
+
+/// `batch_get` with strongly consistent reads and whole items: a write in this Region is seen at
+/// once. (A write in another Region shows once it has replicated.)
+pub async fn batch_get_consistent(
+    client: &Client,
+    table: &str,
+    keys: Vec<HashMap<String, AttributeValue>>,
+) -> Result<Vec<HashMap<String, AttributeValue>>, AppError> {
+    batch_read(client, table, keys, None, true).await
+}
+
+async fn batch_read(
+    client: &Client,
+    table: &str,
+    keys: Vec<HashMap<String, AttributeValue>>,
+    projection: Option<&str>,
+    consistent: bool,
+) -> Result<Vec<HashMap<String, AttributeValue>>, AppError> {
     let mut items = Vec::new();
     for chunk in into_batches(keys, BATCH_GET_MAX) {
         let mut pending = chunk;
@@ -158,6 +178,7 @@ pub async fn batch_get(
             let request = KeysAndAttributes::builder()
                 .set_keys(Some(pending))
                 .set_projection_expression(projection.map(str::to_string))
+                .consistent_read(consistent)
                 .build()
                 .map_err(AppError::internal)?;
             let resp = client

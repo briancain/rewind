@@ -89,6 +89,12 @@ spec:
                       name: {{ $.Values.events.credentialsSecret }}
                       key: password
                 {{- end }}
+                {{- with $.Values.fixtures }}
+                - name: CANARY_FIXTURE_PRIVATE_ID
+                  value: {{ .private | quote }}
+                - name: CANARY_FIXTURE_UNLISTED_ID
+                  value: {{ .unlisted | quote }}
+                {{- end }}
                 {{- range $svc, $url := $.Values.endpoints }}
                 - name: {{ printf "CANARY_%s_URL" (upper $svc) }}
                   value: {{ $url | quote }}

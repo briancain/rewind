@@ -82,6 +82,13 @@ variable "analytics" {
   })
 }
 
+# The canary's never-deleted private and unlisted test videos in this Region (docs/DESIGN.md
+# §10.21). The canary may read only these videos items.
+variable "canary_fixture_video_ids" {
+  description = "Video ids of the canary's private and unlisted fixtures in this Region"
+  type        = list(string)
+}
+
 variable "alert_page_topic_arn" {
   description = "SNS topic Alertmanager publishes critical alerts to"
   type        = string
@@ -124,14 +131,22 @@ locals {
 
     video-catalog = jsonencode({
       Version = "2012-10-17"
-      Statement = [{
-        Effect = "Allow"
-        Action = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:UpdateItem"]
-        Resource = [
-          var.dynamodb_table_arns["videos"],
-          "${var.dynamodb_table_arns["videos"]}/index/*",
-        ]
-      }]
+      Statement = [
+        {
+          Effect = "Allow"
+          Action = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:UpdateItem"]
+          Resource = [
+            var.dynamodb_table_arns["videos"],
+            "${var.dynamodb_table_arns["videos"]}/index/*",
+          ]
+        },
+        {
+          # GET /videos?ids=: public cards for a list of videos in one call.
+          Effect   = "Allow"
+          Action   = ["dynamodb:BatchGetItem"]
+          Resource = [var.dynamodb_table_arns["videos"]]
+        },
+      ]
     })
 
     upload = jsonencode({
@@ -387,6 +402,27 @@ locals {
           Resource = [var.s3_bucket_arns["videos"], var.s3_bucket_arns["raw"]]
         },
         {
+          # Check the private fixture is still private without catalog's help. Only the fixture
+          # items; ForAllValues is true when the key is absent, hence the Null guard.
+          Effect   = "Allow"
+          Action   = ["dynamodb:GetItem"]
+          Resource = var.dynamodb_table_arns["videos"]
+          Condition = {
+            "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = var.canary_fixture_video_ids }
+            Null                        = { "dynamodb:LeadingKeys" = "false" }
+          }
+        },
+        {
+          # See whether a fixture is in this Region's trending result before checking the rail drops it.
+          Effect   = "Allow"
+          Action   = ["dynamodb:GetItem"]
+          Resource = var.dynamodb_table_arns["trending"]
+          Condition = {
+            "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = [var.analytics.region] }
+            Null                        = { "dynamodb:LeadingKeys" = "false" }
+          }
+        },
+        {
           # Emit the Rewind/Canary per-step success + latency metrics.
           Effect   = "Allow"
           Action   = ["cloudwatch:PutMetricData"]
@@ -490,6 +526,21 @@ locals {
           }
         },
       ]
+    })
+
+    # recommendations: the "up next" rail (docs/DESIGN.md §10.21). Reads this Region's trending item
+    # and nothing else; video cards come from catalog over HTTP.
+    recommendations = jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem"]
+        Resource = var.dynamodb_table_arns["trending"]
+        Condition = {
+          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = [var.analytics.region] }
+          Null                        = { "dynamodb:LeadingKeys" = "false" }
+        }
+      }]
     })
 
     # Cascade-cleanup reconciler. Runs as a per-region CronJob — the delete-cleanup image invoked as

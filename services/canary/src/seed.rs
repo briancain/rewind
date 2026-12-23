@@ -67,6 +67,78 @@ pub async fn seed_unlisted_video(
         .map_err(|e| format!("seed unlisted video: {e}"))
 }
 
+/// Write (or rewrite) one of the never-deleted fixtures: published, owned by `owner_id`, with the
+/// given visibility. Idempotent, so every deep run re-asserts it. No manifest or thumbnail, so
+/// nothing can play it.
+pub async fn put_fixture(
+    db: &DynamoClient,
+    video_id: &str,
+    owner_id: &str,
+    region: &str,
+    visibility: Visibility,
+) -> Result<(), String> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let item = HashMap::from([
+        ("video_id".to_string(), s(video_id)),
+        ("channel_id".to_string(), s(owner_id)),
+        (
+            "title".to_string(),
+            s(&format!("Canary fixture {} {region}", visibility.as_str())),
+        ),
+        (
+            "description".to_string(),
+            s("Canary fixture: never public, never deleted."),
+        ),
+        ("genre".to_string(), s("canary")),
+        (
+            "tags".to_string(),
+            AttributeValue::L(vec![s("canary"), s("fixture")]),
+        ),
+        ("status".to_string(), s(VideoStatus::Published.as_str())),
+        ("visibility".to_string(), s(visibility.as_str())),
+        ("created_at".to_string(), s(&now)),
+        ("updated_at".to_string(), s(&now)),
+    ]);
+    shared::dynamo::put_item(db, &table("videos"), item)
+        .await
+        .map_err(|e| format!("put fixture {video_id}: {e}"))
+}
+
+/// The `status` and `visibility` of one videos item, read directly (catalog hides a private one).
+pub async fn video_state(
+    db: &DynamoClient,
+    video_id: &str,
+) -> Result<Option<(String, String)>, String> {
+    let key = HashMap::from([("video_id".to_string(), s(video_id))]);
+    let item = shared::dynamo::get_item(db, &table("videos"), key)
+        .await
+        .map_err(|e| format!("read video {video_id}: {e}"))?;
+    Ok(item.map(|i| {
+        let attr = |n: &str| {
+            i.get(n)
+                .and_then(|v| v.as_s().ok())
+                .cloned()
+                .unwrap_or_default()
+        };
+        (attr("status"), attr("visibility"))
+    }))
+}
+
+/// This Region's trending ids in rank order (empty when there is no item yet).
+pub async fn trending_ids(db: &DynamoClient, region: &str) -> Result<Vec<String>, String> {
+    let key = HashMap::from([("region".to_string(), s(region))]);
+    let item = shared::dynamo::get_item(db, &table("trending"), key)
+        .await
+        .map_err(|e| format!("read trending: {e}"))?;
+    Ok(item
+        .and_then(|i| i.get("videos").and_then(|v| v.as_l().ok()).cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| e.as_m().ok())
+        .filter_map(|m| m.get("video_id").and_then(|v| v.as_s().ok()).cloned())
+        .collect())
+}
+
 /// Best-effort deletion of the ephemeral auth user's `users` row at the end of a run. (Their
 /// session is removed via the product's `POST /logout`.)
 pub async fn delete_user(db: &DynamoClient, user_id: &str) -> Result<(), String> {

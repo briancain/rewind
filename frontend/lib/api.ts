@@ -55,6 +55,7 @@ const SERVICES: Record<string, string> = {
   streaming: "/api/svc/streaming",
   social: "/api/svc/social",
   search: "/api/svc/search",
+  recommendations: "/api/svc/recommendations",
 };
 
 export function serviceUrl(service: keyof typeof SERVICES, path: string) {

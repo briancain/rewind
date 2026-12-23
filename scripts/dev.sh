@@ -101,6 +101,7 @@ PREFIX_SOCIAL=$(printf '\033[0;35m[social]\033[0m ')
 PREFIX_SEARCH=$(printf '\033[0;36m[search]\033[0m ')
 PREFIX_TRANSCODE=$(printf '\033[0;37m[transcode]\033[0m ')
 PREFIX_ANALYTICS=$(printf '\033[0;90m[analytics]\033[0m ')
+PREFIX_RECS=$(printf '\033[0;92m[recs]\033[0m ')
 
 env PORT=8080 $DDB $CACHE INTROSPECT_ALLOW_UNAUTHENTICATED_CALLERS=1 DISABLE_SES=1 $AWS "$BIN/identity" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_IDENTITY" "$line"; done &
 PIDS+=($!)
@@ -119,9 +120,11 @@ PIDS+=($!)
 
 env PORT=8087 $EVENTS FIREHOSE_STREAM=rewind-events FIREHOSE_ENDPOINT=http://localhost:4566 $AWS "$BIN/analytics-ingest" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_ANALYTICS" "$line"; done &
 PIDS+=($!)
+env PORT=8088 $DDB CATALOG_URL=http://localhost:8081 SOCIAL_URL=http://localhost:8084 $AWS "$BIN/recommendations" 2>&1 | while IFS= read -r line; do printf '%s%s\n' "$PREFIX_RECS" "$line"; done &
+PIDS+=($!)
 
 # Wait for all services
-for port in 8080 8081 8082 8083 8084 8085 8086 8087; do
+for port in 8080 8081 8082 8083 8084 8085 8086 8087 8088; do
   wait_for_port $port "port $port"
 done
 echo -e "${GREEN}  ✓ All backend services healthy${NC}"
@@ -149,6 +152,7 @@ echo "  social:        http://localhost:8084"
 echo "  search:        http://localhost:8085"
 echo "  transcode:     http://localhost:8086"
 echo "  analytics:     http://localhost:8087 (health only; events land in s3://rewind-lake)"
+echo "  recommendations: http://localhost:8088"
 echo ""
 echo -e "  Press ${YELLOW}Ctrl+C${NC} to stop all services."
 echo ""

@@ -13,6 +13,13 @@
 //!    soft-delete), then the canary polls until every dependent resource is gone. If anything
 //!    lingers past the timeout the canary fails — exactly the signal that the cascade regressed.
 //!
+//! 4b. **Visibility flip (before teardown):** `owner` makes the run's video public, catalog's
+//!    batch read must return it, then `owner` makes it private and it must leave the batch read
+//!    and the rail within 10 s.
+//! 4c. **Fixtures (when configured):** rewrite this Region's never-deleted private and unlisted
+//!    fixtures and record 6 views on each, so the nightly trending job ranks them and the shallow
+//!    tier can check the rail still never hands them out.
+//!
 //! 5. **Events (when RabbitMQ is configured):** the run's own `video.published`, `comment.created`,
 //!    `video.viewed` and `video.deleted` must each reach the `rewind.events.log` stream.
 //!
@@ -28,7 +35,9 @@ use aws_sdk_s3::Client as S3Client;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::assertions::{assert_engaged_stats, expect_eq, expect_non_empty, expect_status};
+use crate::assertions::{
+    assert_engaged_stats, expect_eq, expect_non_empty, expect_status, expect_status_in,
+};
 use crate::client::RewindClient;
 use crate::config::{Account, CanaryConfig};
 use crate::models::{
@@ -77,6 +86,15 @@ pub async fn run(
     let Some(viewer_auth) = step(&mut report, "login-viewer", login(client, &viewer)).await else {
         return report;
     };
+
+    if let Some(fixtures) = &cfg.fixtures {
+        step(
+            &mut report,
+            "fixtures",
+            write_fixtures(client, db, cfg, fixtures, &owner_auth.user_id),
+        )
+        .await;
+    }
 
     // --- Auth path: ephemeral user (register → login → /me). Tracked so it can be cleaned up. ---
     let run_id = short_id();
@@ -132,6 +150,12 @@ pub async fn run(
             &mut report,
         )
         .await;
+        step(
+            &mut report,
+            "visibility-flip",
+            run_visibility_flip(client, &video_id, &owner_auth.token),
+        )
+        .await;
         // Teardown ALWAYS runs when the video was seeded, so a mid-journey failure still cleans up.
         run_teardown(
             client,
@@ -171,6 +195,104 @@ pub async fn run(
     }
 
     report
+}
+
+/// Views recorded on each fixture per run: above the trending job's 5-view floor.
+const FIXTURE_VIEWS: usize = 6;
+const FLIP_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn write_fixtures(
+    client: &RewindClient,
+    db: &DynamoClient,
+    cfg: &CanaryConfig,
+    fixtures: &crate::config::Fixtures,
+    owner_id: &str,
+) -> Result<(), String> {
+    use shared::video::Visibility;
+    for (id, visibility) in [
+        (&fixtures.private, Visibility::Private),
+        (&fixtures.unlisted, Visibility::Unlisted),
+    ] {
+        seed::put_fixture(db, id, owner_id, &cfg.region, visibility).await?;
+        let url = format!("{}/videos/{id}/view", client.endpoints.social);
+        for _ in 0..FIXTURE_VIEWS {
+            let resp = client.post(&url, None, None).await?;
+            expect_status_in(resp.status, &[200, 201, 204], "social record view")?;
+        }
+    }
+    Ok(())
+}
+
+/// Public, then private again: catalog's batch read and the rail must follow, the rail answering
+/// the same with or without the owner's token.
+async fn run_visibility_flip(
+    client: &RewindClient,
+    video_id: &str,
+    owner_token: &str,
+) -> Result<(), String> {
+    let url = format!("{}/videos/{video_id}", client.endpoints.catalog);
+    let set = |visibility: &'static str| {
+        let url = url.clone();
+        async move {
+            let resp = client
+                .put(
+                    &url,
+                    Some(owner_token),
+                    Some(json!({ "visibility": visibility })),
+                )
+                .await?;
+            expect_status(resp.status, 204, "catalog set visibility")
+        }
+    };
+
+    set("public").await?;
+    poll(|| async { Ok(crate::rail::batch(client, &[video_id]).await? == [video_id]) })
+        .await
+        .map_err(|e| format!("public video never reached /videos?ids=: {e}"))?;
+    let anonymous = crate::rail::fetch(client, video_id, None).await?;
+    let with_token = crate::rail::fetch(client, video_id, Some(owner_token)).await?;
+    let ids = |r: &crate::models::Rail| {
+        r.videos
+            .iter()
+            .map(|v| v.video_id.clone())
+            .collect::<Vec<_>>()
+    };
+    if ids(&anonymous) != ids(&with_token) {
+        return Err("recommendations: the owner's token changed the answer".into());
+    }
+
+    set("private").await?;
+    poll(|| async {
+        if !crate::rail::batch(client, &[video_id]).await?.is_empty() {
+            return Ok(false);
+        }
+        let rail = crate::rail::fetch(client, video_id, None).await?;
+        Ok(!rail
+            .videos
+            .iter()
+            .any(|v| v.video_id == video_id || v.reason == "channel"))
+    })
+    .await
+    .map_err(|e| format!("private video still handed out: {e}"))
+}
+
+/// Retry `check` every 500 ms until it says true or `FLIP_TIMEOUT` passes.
+async fn poll<F, Fut>(mut check: F) -> Result<(), String>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<bool, String>>,
+{
+    let started = Instant::now();
+    let mut last = String::from("not yet");
+    while started.elapsed() < FLIP_TIMEOUT {
+        match check().await {
+            Ok(true) => return Ok(()),
+            Ok(false) => last = "not yet".into(),
+            Err(e) => last = e,
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Err(format!("after {FLIP_TIMEOUT:?}: {last}"))
 }
 
 /// Log in an account, returning its token + user_id.

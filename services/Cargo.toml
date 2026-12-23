@@ -12,6 +12,7 @@ members = [
     "delete-cleanup",
     "canary",
     "analytics-ingest",
+    "recommendations",
 ]
 
 [workspace.dependencies]
@@ -52,3 +53,5 @@ sha2 = "0.10"
 # AMQP 0-9-1 client for RabbitMQ (docs/DESIGN.md §10.19). No TLS: the mesh encrypts.
 lapin = { version = "4.13", default-features = false, features = ["tokio"] }
 futures-util = "0.3"
+# In-process cache for the recommendations rail's candidate lists.
+moka = { version = "0.12", features = ["future"] }

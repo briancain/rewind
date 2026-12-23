@@ -37,7 +37,9 @@ use canary::{deep, setup, shallow};
 async fn live_shallow() {
     let cfg = CanaryConfig::from_env().expect("canary config");
     let client = RewindClient::new(cfg.endpoints.clone()).expect("client");
-    let report = shallow::run(&client, &cfg).await;
+    let svc = shared::config::ServiceConfig::from_env("canary");
+    let db = shared::dynamo::create_client(&svc).await;
+    let report = shallow::run(&client, &db, &cfg).await;
     println!("\n{}", report.summary());
     assert!(report.passed(), "shallow run failed");
 }

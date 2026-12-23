@@ -13,6 +13,21 @@ spec:
   hosts:
     - {{ $host }}
   http:
+    {{- with .Values.mesh.faults }}
+    # Fault injection for drills only (scripts/recommendations-drill.sh): requests from the listed
+    # workloads get a delay or an error. Unset in every normal release.
+    - name: drill-faults
+      match:
+        - sourceLabels:
+            app: {{ .source }}
+      fault:
+        {{- toYaml .fault | nindent 8 }}
+      route:
+        - destination:
+            host: {{ $host }}
+            port:
+              number: {{ $.Values.service.port }}
+    {{- end }}
     {{- range .Values.mesh.retryRoutes }}
     - name: {{ .name }}
       match:
@@ -21,6 +36,10 @@ spec:
           {{- with .method }}
           method:
             exact: {{ . }}
+          {{- end }}
+          {{- with .queryParams }}
+          queryParams:
+            {{- toYaml . | nindent 12 }}
           {{- end }}
       route:
         - destination:

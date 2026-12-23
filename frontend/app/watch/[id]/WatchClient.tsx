@@ -12,6 +12,7 @@ import { hiddenFrom, loadStateFor, playbackState, shouldPollForReadiness, type L
 // Client-only: the player loads Media Chrome + hls-video-element web components, which register
 // custom elements on import and must not execute during SSR.
 const VideoPlayer = dynamic(() => import("@/components/VideoPlayer"), { ssr: false });
+const UpNext = dynamic(() => import("@/components/UpNext"), { ssr: false });
 
 interface VideoMeta { video_id: string; title: string; description: string; channel_id: string; status: string; genre: string; tags: string[]; visibility: string; }
 interface Stats { likes: number; dislikes: number; views: number; comment_count: number; }
@@ -313,6 +314,8 @@ export default function WatchClient({ id }: { id: string }) {
           <button onClick={() => handleReaction("dislike")} className="text-sm hover:text-red-400">👎 {stats.dislikes}</button>
         </div>
       )}
+
+      <UpNext videoId={id} />
 
       <div className="mt-8">
         <div className="flex items-center justify-between mb-3">

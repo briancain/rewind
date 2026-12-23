@@ -212,8 +212,9 @@ additionalPrometheusRulesMap:
     groups:
       - name: rewind-analytics
         rules:
-          # Critical: step 7's "up next" rail reads this result. 26 hours allows one missed run's
-          # retries. The second half fires for a job that never succeeded at all.
+          # 26 hours allows one missed run's retries. The second half fires for a job that never
+          # succeeded at all. A warning: the up next rail keeps its last copy and still has its
+          # channel and recent sources, so a stale result degrades it rather than breaking it.
           - alert: TrendingStale
             expr: |
               (time() - max by (namespace, cronjob) (kube_cronjob_status_last_successful_time{namespace="data", cronjob="trending"}) > 93600)
@@ -222,7 +223,7 @@ additionalPrometheusRulesMap:
                 and on() (time() - max by (namespace, cronjob) (kube_cronjob_created{namespace="data", cronjob="trending"}) > 93600))
             for: 10m
             labels:
-              severity: critical
+              severity: warning
             annotations:
               summary: The trending job hasn't succeeded for over 26 hours
           - alert: AnalyticsPutFailures
@@ -245,6 +246,42 @@ additionalPrometheusRulesMap:
               severity: warning
             annotations:
               summary: analytics-ingest handed its events back and paused because Firehose kept failing
+  # The up next rail (docs/DESIGN.md §10.21). A broken rail is a CloudWatch ticket
+  # (recommendations-broken); these are the quieter ways it gets worse.
+  rewind-recommendations:
+    groups:
+      - name: rewind-recommendations
+        rules:
+          - alert: RecommendationsDegraded
+            expr: sum by (dependency) (increase(recommendations_degraded_total[15m])) > 0
+            for: 15m
+            labels:
+              severity: warning
+            annotations:
+              summary: The up next rail is answering without its {{ $labels.dependency }} source
+          - alert: RecommendationsShedding
+            expr: sum(rate(recommendations_responses_total{outcome="shed"}[5m])) > 0
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: recommendations is turning requests away because too many are in flight
+          # 26 hours, matching TrendingStale: a pod that can't read the trending table.
+          - alert: RecommendationsTrendingUnread
+            expr: time() - max(recommendations_trending_last_read_timestamp_seconds) > 93600
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: No recommendations pod has read the trending table for over 26 hours
+          # Quiet weeks cause this too (nothing qualifies, so the job keeps the old result).
+          - alert: RecommendationsTrendingOld
+            expr: time() - max(recommendations_trending_computed_at_timestamp_seconds) > 97200
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: The trending result recommendations serves is over 27 hours old
 
 %{ endif ~}
 alertmanager:

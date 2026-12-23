@@ -1,5 +1,5 @@
 import { ApiError, serviceUrl, svc } from "@/lib/api";
-import { UPSTREAMS, isServiceName, upstreamPath } from "@/lib/upstreams";
+import { UPSTREAMS, forwardedRequestHeaders, isServiceName, upstreamPath } from "@/lib/upstreams";
 
 describe("api helper", () => {
   // The browser must only ever address this app's own origin: the platform is served from a single
@@ -56,6 +56,7 @@ describe("upstream allowlist", () => {
     expect(Object.keys(UPSTREAMS).sort()).toEqual([
       "catalog",
       "identity",
+      "recommendations",
       "search",
       "social",
       "streaming",
@@ -85,6 +86,11 @@ describe("upstream allowlist", () => {
     expect(upstreamPath(["videos", "a b", "comments"])).toBe("videos/a%20b/comments");
     expect(upstreamPath(["users", "internal"])).toBe("users/internal");
     expect(upstreamPath([])).toBe("");
+  });
+
+  it("never forwards the caller's token to recommendations", () => {
+    expect(forwardedRequestHeaders("recommendations")).not.toContain("authorization");
+    expect(forwardedRequestHeaders("catalog")).toContain("authorization");
   });
 
   it("defaults every upstream to a local port so dev and integration runs need no config", () => {

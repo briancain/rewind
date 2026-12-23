@@ -23,6 +23,7 @@ pub mod drill;
 pub mod events;
 pub mod metrics;
 pub mod models;
+pub mod rail;
 pub mod report;
 pub mod seed;
 pub mod setup;

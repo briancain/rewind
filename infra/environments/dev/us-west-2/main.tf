@@ -73,6 +73,7 @@ locals {
   service_namespaces = {
     identity                 = "accounts"
     video-catalog            = "discovery"
+    recommendations          = "discovery"
     search                   = "discovery"
     social                   = "engagement"
     upload                   = "media"
@@ -90,6 +91,14 @@ locals {
     trending                 = "data"
   }
 
+  # The canary's private and unlisted test videos in this Region (docs/DESIGN.md §10.21). Fixed ids,
+  # different per Region because the canary user is: the deep run writes them, and every run checks
+  # catalog and the rail never hand them out. Never deleted.
+  canary_fixtures = {
+    private  = "101e7422-7742-42cf-ae64-ea25961caf10"
+    unlisted = "b3a14868-4a21-4962-ab9b-6fae51f64bc7"
+  }
+
   # Namespaces whose pods all run an Istio sidecar (docs/DESIGN.md §10.18). monitoring stays out:
   # the Prometheus Operator's admission webhook is called by the API server, which can't do mutual
   # TLS, and node-exporter uses the host network. The canary and Prometheus pods join one by one.
@@ -98,6 +107,12 @@ locals {
   # Pod Security labels per namespace. data runs at the restricted level (docs/DESIGN.md §10.20):
   # warn and audit always, enforce once its pods are shown to pass (data_enforce_pod_security).
   namespace_pod_security = {
+    # discovery reports restricted-level violations without refusing pods: catalog and search
+    # don't pass yet, recommendations does.
+    discovery = {
+      "pod-security.kubernetes.io/warn"  = "restricted"
+      "pod-security.kubernetes.io/audit" = "restricted"
+    }
     data = merge(
       {
         "pod-security.kubernetes.io/warn"  = "restricted"
@@ -147,6 +162,7 @@ module "ecr" {
     "canary",
     "frontend",
     "analytics-ingest",
+    "recommendations",
   ]
 }
 
@@ -342,6 +358,8 @@ module "irsa" {
   service_namespaces   = local.service_namespaces
   alert_page_topic_arn = module.observability.page_topic_arn
 
+  canary_fixture_video_ids = values(local.canary_fixtures)
+
   analytics = {
     firehose_stream_arn = module.analytics.stream_arn
     bucket_arn          = module.analytics.bucket_arn
@@ -373,11 +391,9 @@ module "observability" {
   # S3 CRR replication alarms — created only when replication is enabled (mirrors regional-data).
   crr_peer_region = local.peer_region
 
-  # Canary freshness ("is it running?") alarms — only for scheduled tiers. Both tiers are currently
-  # suspended, so this is empty: a suspended tier emits nothing and its freshness alarm would fire
-  # forever. Restore `{ shallow = 3600 }` (and `deep = 86400` if deep is scheduled) when the CronJobs
-  # are un-suspended. Interval seconds = the cadence.
-  canary_freshness = { shallow = 3600 }
+  # Canary freshness ("is it running?") alarms, one per scheduled tier: a suspended tier emits
+  # nothing and its freshness alarm would fire forever. Interval seconds = the cadence.
+  canary_freshness = { shallow = 3600, deep = 86400 }
 }
 
 provider "kubernetes" {

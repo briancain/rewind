@@ -1,8 +1,9 @@
 //! Shallow tier: hourly, read-only, no writes, no teardown. Health endpoints +
 //! public feed + the batch name/stats reads the list pages use + one public video played through
 //! the content CDN + a search query against the existing real videos + an error-contract probe
-//! (malformed input must be 4xx, not 5xx) + a ping through RabbitMQ. The cheap liveness/correctness
-//! signal — safe to run frequently.
+//! (malformed input must be 4xx, not 5xx) + the up next rail and catalog's batch check, against the
+//! private and unlisted fixtures the deep tier writes + a ping through RabbitMQ. The cheap
+//! liveness/correctness signal — safe to run frequently.
 
 use std::time::Instant;
 
@@ -16,7 +17,11 @@ use crate::dns::resolve_ips;
 use crate::models::{BatchStats, BatchUsers, Feed, SearchResponse, StreamUrl};
 use crate::report::RunReport;
 
-pub async fn run(client: &RewindClient, cfg: &CanaryConfig) -> RunReport {
+pub async fn run(
+    client: &RewindClient,
+    db: &aws_sdk_dynamodb::Client,
+    cfg: &CanaryConfig,
+) -> RunReport {
     let mut report = RunReport::new("shallow");
 
     // 1. Health of every public service.
@@ -57,7 +62,11 @@ pub async fn run(client: &RewindClient, cfg: &CanaryConfig) -> RunReport {
     //     must carry the CDN cookies, and its playlist must load with them and be refused without
     //     them. Health and stream-url 200s can't see a CDN that refuses every video. Read-only.
     if cfg.check_cdn_playback {
-        if let Some(video) = feed.as_ref().and_then(|f| f.videos.first()) {
+        // The canary's own videos have no media to play.
+        if let Some(video) = feed
+            .as_ref()
+            .and_then(|f| f.videos.iter().find(|v| v.genre != "canary"))
+        {
             let start = Instant::now();
             let result = check_cdn_playback(client, cfg, &video.video_id).await;
             report.record("cdn-playback", start.elapsed(), result);
@@ -120,6 +129,17 @@ pub async fn run(client: &RewindClient, cfg: &CanaryConfig) -> RunReport {
                 )
                 .await?;
             expect_client_error(batch.status, "identity /users (over the id limit)")?;
+            let videos = client
+                .get(
+                    &format!(
+                        "{}/videos?ids={}",
+                        client.endpoints.catalog,
+                        too_many.join(",")
+                    ),
+                    None,
+                )
+                .await?;
+            expect_client_error(videos.status, "catalog /videos?ids= (over the id limit)")?;
 
             // Session introspection is for the other services only, and the canary isn't one of
             // them: it must be refused. In the mesh, identity's sidecar refuses it (403, the canary
@@ -165,6 +185,15 @@ pub async fn run(client: &RewindClient, cfg: &CanaryConfig) -> RunReport {
         }
     }
 
+    // 5b. The up next rail and catalog's batch check (docs/DESIGN.md §10.21). Read-only.
+    if let Some(anchor) = feed
+        .as_ref()
+        .and_then(|f| f.videos.iter().find(|v| v.genre != "canary"))
+        .map(|v| v.video_id.clone())
+    {
+        check_recommendations(client, db, cfg, &anchor, &mut report).await;
+    }
+
     // 6. RabbitMQ end to end (when configured): publish the canary's own ping with a confirm and
     //    read it back from the event log. Writes nothing the services act on.
     if let Some(events) = &cfg.events {
@@ -186,6 +215,99 @@ pub async fn run(client: &RewindClient, cfg: &CanaryConfig) -> RunReport {
     }
 
     report
+}
+
+/// The rail anchored on a real feed video; then, when the fixtures are in place, that neither
+/// catalog's batch read nor the rail ever hands one out, including when one is in trending.
+async fn check_recommendations(
+    client: &RewindClient,
+    db: &aws_sdk_dynamodb::Client,
+    cfg: &CanaryConfig,
+    anchor: &str,
+    report: &mut RunReport,
+) {
+    let start = Instant::now();
+    let rail = crate::rail::fetch(client, anchor, None).await;
+    let result = match &rail {
+        Ok(rail) if rail.videos.is_empty() => Err("recommendations: empty rail".to_string()),
+        Ok(rail) => crate::rail::check(client, anchor, rail).await,
+        Err(e) => Err(e.clone()),
+    };
+    report.record("recommendations", start.elapsed(), result);
+
+    const STEPS: [&str; 3] = [
+        "catalog-batch",
+        "recommendations-fixtures",
+        "recommendations-trending",
+    ];
+    let Some(fixtures) = &cfg.fixtures else {
+        for name in STEPS {
+            report.skip(name, "fixtures not configured");
+        }
+        return;
+    };
+    if let Err(reason) = crate::rail::fixtures_ready(client, db, fixtures).await {
+        for name in STEPS {
+            report.skip(name, reason.clone());
+        }
+        return;
+    }
+
+    let start = Instant::now();
+    let random = uuid::Uuid::new_v4().to_string();
+    let result = async {
+        let ids = [anchor, &fixtures.private, &fixtures.unlisted, &random];
+        let got = crate::rail::batch(client, &ids).await?;
+        if got != [anchor] {
+            return Err(format!(
+                "catalog /videos?ids=: expected only {anchor}, got {got:?}"
+            ));
+        }
+        Ok(())
+    }
+    .await;
+    report.record("catalog-batch", start.elapsed(), result);
+
+    let start = Instant::now();
+    let result = async {
+        for fixture in fixtures.ids() {
+            let rail = crate::rail::fetch(client, fixture, None).await?;
+            crate::rail::exclude_fixtures(&rail, fixtures, "recommendations on a fixture")?;
+            if rail.videos.iter().any(|v| v.reason == "channel") {
+                return Err(format!(
+                    "recommendations on fixture {fixture}: answered from its channel"
+                ));
+            }
+        }
+        Ok(())
+    }
+    .await;
+    report.record("recommendations-fixtures", start.elapsed(), result);
+
+    match crate::seed::trending_ids(db, &cfg.region).await {
+        Ok(trending) if crate::rail::fixture_in_trending(&trending, fixtures) => {
+            let start = Instant::now();
+            let result = async {
+                let rail = crate::rail::fetch(client, anchor, None).await?;
+                crate::rail::exclude_fixtures(
+                    &rail,
+                    fixtures,
+                    "recommendations with a fixture trending",
+                )
+            }
+            .await;
+            report.record("recommendations-trending", start.elapsed(), result);
+        }
+        Ok(_) => report.skip(
+            "recommendations-trending",
+            "no fixture in this Region's trending yet",
+        ),
+        Err(e) => report.record(
+            "recommendations-trending",
+            std::time::Duration::ZERO,
+            Err(e),
+        ),
+    }
 }
 
 /// The services' per-request id limit for batch reads (one DynamoDB `BatchGetItem`).

@@ -51,6 +51,18 @@ impl MetricsSink {
         let mut data: Vec<MetricDatum> = Vec::new();
         for step in &report.steps {
             let step_dim = Dimension::builder().name("Step").value(&step.name).build();
+            if step.skipped {
+                // No StepSuccess datum: a skip is neither. The skip alarm watches this one.
+                data.push(
+                    MetricDatum::builder()
+                        .metric_name("StepSkipped")
+                        .set_dimensions(Some(vec![tier_dim.clone(), region_dim.clone(), step_dim]))
+                        .value(1.0)
+                        .unit(StandardUnit::Count)
+                        .build(),
+                );
+                continue;
+            }
             data.push(
                 MetricDatum::builder()
                     .metric_name("StepSuccess")

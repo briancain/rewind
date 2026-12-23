@@ -45,7 +45,8 @@ async fn main() {
 
     match mode.as_str() {
         "shallow" => {
-            let report = shallow::run(&client, &cfg).await;
+            let (db, _s3) = aws_clients().await;
+            let report = shallow::run(&client, &db, &cfg).await;
             finish(report, &cfg).await;
         }
         "deep" => {

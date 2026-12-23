@@ -75,6 +75,21 @@ struct OutcomeLabels {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct DependencyLabels {
+    dependency: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct ResultLabels {
+    result: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct ReasonLabels {
+    reason: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct CacheLabels {
     operation: String,
     result: String,
@@ -94,6 +109,12 @@ struct Metrics {
     analytics_flush: Histogram,
     analytics_held_age: Gauge,
     analytics_pauses: Counter,
+    recommendations_responses: Family<OutcomeLabels, Counter>,
+    recommendations_degraded: Family<DependencyLabels, Counter>,
+    recommendations_trending_refresh: Family<ResultLabels, Counter>,
+    recommendations_dropped: Family<ReasonLabels, Counter>,
+    recommendations_trending_last_read: Gauge,
+    recommendations_trending_computed_at: Gauge,
 }
 
 fn duration_histogram() -> Histogram {
@@ -167,6 +188,45 @@ static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         "Times analytics-ingest handed its events back and paused because Firehose kept failing",
         analytics_pauses.clone(),
     );
+    let recommendations_responses = Family::<OutcomeLabels, Counter>::default();
+    registry.register(
+        "recommendations_responses",
+        "recommendations answers by outcome (full, degraded, empty, unavailable, shed)",
+        recommendations_responses.clone(),
+    );
+    let recommendations_degraded = Family::<DependencyLabels, Counter>::default();
+    registry.register(
+        "recommendations_degraded",
+        "recommendations answers missing a source, by the failed dependency (channel, feed, social, trending)",
+        recommendations_degraded.clone(),
+    );
+    let recommendations_trending_refresh = Family::<ResultLabels, Counter>::default();
+    registry.register(
+        "recommendations_trending_refresh",
+        "Background reads of this Region's trending item, by result (ok, absent, error)",
+        recommendations_trending_refresh.clone(),
+    );
+    let recommendations_dropped = Family::<ReasonLabels, Counter>::default();
+    registry.register(
+        "recommendations_candidates_dropped",
+        "Candidates dropped after catalog's check, by reason (not_returned, not_public, channel_cap)",
+        recommendations_dropped.clone(),
+    );
+    let recommendations_trending_last_read = Gauge::default();
+    registry.register_with_unit(
+        "recommendations_trending_last_read_timestamp",
+        "When this pod last read the trending table without an error, in Unix time",
+        Unit::Seconds,
+        recommendations_trending_last_read.clone(),
+    );
+    let recommendations_trending_computed_at = Gauge::default();
+    registry.register_with_unit(
+        "recommendations_trending_computed_at_timestamp",
+        "When the trending result this pod holds was computed, in Unix time",
+        Unit::Seconds,
+        recommendations_trending_computed_at.clone(),
+    );
+
     Metrics {
         registry,
         http,
@@ -179,6 +239,12 @@ static METRICS: LazyLock<Metrics> = LazyLock::new(|| {
         analytics_flush,
         analytics_held_age,
         analytics_pauses,
+        recommendations_responses,
+        recommendations_degraded,
+        recommendations_trending_refresh,
+        recommendations_dropped,
+        recommendations_trending_last_read,
+        recommendations_trending_computed_at,
     }
 });
 
@@ -304,6 +370,66 @@ pub fn set_analytics_oldest_held_since(since: Option<std::time::SystemTime>) {
 /// Count one pause (events handed back after Firehose failed for too long).
 pub fn record_analytics_pause() {
     METRICS.analytics_pauses.inc();
+}
+
+/// Count one recommendations answer by `outcome`: `full`, `degraded`, `empty`, `unavailable` or
+/// `shed`.
+pub fn record_recommendations_response(outcome: &'static str) {
+    METRICS
+        .recommendations_responses
+        .get_or_create(&OutcomeLabels {
+            outcome: outcome.to_string(),
+        })
+        .inc();
+}
+
+/// Count one answer missing `dependency` (`channel`, `feed`, `social` or `trending`).
+pub fn record_recommendations_degraded(dependency: &'static str) {
+    METRICS
+        .recommendations_degraded
+        .get_or_create(&DependencyLabels {
+            dependency: dependency.to_string(),
+        })
+        .inc();
+}
+
+/// Count one trending read by `result`: `ok`, `absent` or `error`.
+pub fn record_recommendations_trending_refresh(result: &'static str) {
+    METRICS
+        .recommendations_trending_refresh
+        .get_or_create(&ResultLabels {
+            result: result.to_string(),
+        })
+        .inc();
+}
+
+/// Count one candidate dropped after catalog's check, by `reason`.
+pub fn record_recommendations_dropped(reason: &'static str) {
+    METRICS
+        .recommendations_dropped
+        .get_or_create(&ReasonLabels {
+            reason: reason.to_string(),
+        })
+        .inc();
+}
+
+fn unix_secs(t: std::time::SystemTime) -> i64 {
+    t.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Record when the trending table was last read without an error.
+pub fn set_recommendations_trending_last_read(at: std::time::SystemTime) {
+    METRICS
+        .recommendations_trending_last_read
+        .set(unix_secs(at));
+}
+
+/// Record when the trending result held was computed.
+pub fn set_recommendations_trending_computed_at(at: std::time::SystemTime) {
+    METRICS
+        .recommendations_trending_computed_at
+        .set(unix_secs(at));
 }
 
 /// The registry in the OpenMetrics text format.

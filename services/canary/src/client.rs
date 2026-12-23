@@ -139,6 +139,15 @@ impl RewindClient {
         self.send(Method::PATCH, url, token, body).await
     }
 
+    pub async fn put(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> Result<Resp, String> {
+        self.send(Method::PUT, url, token, body).await
+    }
+
     pub async fn delete(&self, url: &str, token: Option<&str>) -> Result<Resp, String> {
         self.send(Method::DELETE, url, token, None).await
     }

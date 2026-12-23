@@ -31,9 +31,27 @@ tracks work that isn't done yet.**
 
 ## Next up (after this round)
 
-- [ ] **Enable the deep canary tier in both regions.** Un-suspend `deep` in `helm/canary` (schedules
-  already staggered: us-west-2 `06:17` / us-east-2 `18:17`) and add `deep = 86400` to
-  `canary_freshness` in both env roots so the freshness alarm covers it.
+- [x] **Enable the deep canary tier in both regions.** Done with the up next rail (DESIGN §10.21):
+  `deep` runs daily on the staggered schedules and `canary_freshness` covers it.
+- [ ] **Enforce Pod Security `restricted` in `discovery`.** It runs at warn and audit only, since
+  catalog and search don't pass yet. Give them the security context recommendations and
+  analytics-ingest use (non-root user, read-only root, no capabilities, `RuntimeDefault` seccomp,
+  no service account token), then add `enforce`.
+- [ ] **A visibility-change event.** Nothing is published when a video's visibility changes, so the
+  feed's 30-second cache can still list a video made private until it expires. The rail is safe (it
+  checks every answer with catalog); the feed isn't.
+- [ ] **Social answers for private videos by id.** Anyone with a private video's id can read its
+  comments and stats from social, and any signed-in user can comment on it (DESIGN §10.2). Social
+  needs the same owner check catalog's `GET /videos/{id}` has.
+- [ ] **A query-free Envoy access log for `discovery`.** The sidecars log the full path of every
+  response of 400 or more, so a failed `GET /videos?ids=` writes candidate ids, private ones
+  included, into the application log group. Check whether Istio's access log format can drop the
+  query string.
+- [ ] **Shallow canary `events` step flakes.** About once every 1 to 2 days per region the step
+  fails with `PRECONDITION_FAILED - stream queue 'rewind.events.log' ... does not have a running
+  replica on the local node` (or `INTERNAL_ERROR`). It never fails twice in a row, so the alarm
+  doesn't fire. The stream reader connects to whichever broker node the Service picks; find why that
+  node's stream replica isn't running and fix it, or have the reader retry on another node.
 - [ ] **Fold the region-routing check into the deep canary tier.** The shallow tier already asserts
   in-region routing (the `region-routing` step); add the same check to `deep` once it's enabled.
 - [ ] **Assert CDN edge invalidation in the deep canary tier.** The deep canary already deletes its

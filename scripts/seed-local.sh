@@ -113,6 +113,22 @@ $DDB put-item --table-name users --item "{
   \"created_at\": {\"S\": \"2026-06-03T00:00:00+00:00\"}
 }" >/dev/null && echo "  ✓ channel user: $CHANNEL_NAME"
 
+# A trending item listing the seeded videos, so the up next rail has a trending source locally (the
+# nightly job that writes it in the cloud doesn't run under dev.sh).
+python3 - $TARGET_IDS > /tmp/seed_item.json <<'PY'
+import datetime, json, sys
+now = datetime.datetime.now(datetime.timezone.utc)
+print(json.dumps({
+    "region": {"S": "us-west-2"},
+    "as_of": {"S": now.strftime("%Y-%m-%d")},
+    "computed_at": {"S": now.strftime("%Y-%m-%dT%H:%M:%SZ")},
+    "videos": {"L": [
+        {"M": {"video_id": {"S": v}, "views": {"N": "5"}, "score": {"N": "1"}}} for v in sys.argv[1:]
+    ]},
+}))
+PY
+$DDB put-item --table-name trending --item file:///tmp/seed_item.json >/dev/null && echo "  ✓ trending item"
+
 rm -f /tmp/seed_thumb.jpg /tmp/seed_item.json
 
 COUNT=$($DDB scan --table-name videos --select COUNT --query Count --output text 2>/dev/null || echo "?")

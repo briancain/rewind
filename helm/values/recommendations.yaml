@@ -1,0 +1,38 @@
+# The up next rail (docs/DESIGN.md §10.21). Anonymous: calls catalog and social without a token
+# and reads only this Region's trending item.
+container:
+  port: 8088
+
+# Retry only when no request was sent, and give a whole answer one try: its own deadline (1 s on a
+# cache miss) is inside this timeout, and a retried 503 would only add load to a struggling catalog.
+mesh:
+  retryOn: connect-failure,refused-stream
+
+# discovery reports restricted-level violations; this release passes them.
+podAnnotations:
+  instrumentation.opentelemetry.io/inject-java: "false"
+  instrumentation.opentelemetry.io/inject-nodejs: "false"
+  instrumentation.opentelemetry.io/inject-python: "false"
+  instrumentation.opentelemetry.io/inject-dotnet: "false"
+# Talks to no Kubernetes API. IRSA and Istio mount their own projected tokens.
+automountServiceAccountToken: false
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+# Holds up to 1,000 cached candidate lists of 60 ids each (a few MB).
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
