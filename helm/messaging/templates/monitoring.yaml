@@ -71,10 +71,12 @@ spec:
           annotations:
             summary: Fewer than 2 of 3 RabbitMQ nodes are ready; quorum queues refuse writes
         - alert: RabbitMQInsufficientErlangDistributionLinks
-          # A 3-node cluster is a full mesh: 3 * 2 established links.
+          # A 3-node cluster is a full mesh: 3 * 2 established links. Nodes are counted by pod: both
+          # scrape endpoints (/metrics and /metrics/detailed) report rabbitmq_build_info.
           expr: |
             count (erlang_vm_dist_node_state{namespace="{{ $ns }}"} == 3)
-              < count (rabbitmq_build_info{namespace="{{ $ns }}"}) * (count (rabbitmq_build_info{namespace="{{ $ns }}"}) - 1)
+              < count (count by (pod) (rabbitmq_build_info{namespace="{{ $ns }}"}))
+                * (count (count by (pod) (rabbitmq_build_info{namespace="{{ $ns }}"})) - 1)
           for: 10m
           labels: {severity: warning}
           annotations:
