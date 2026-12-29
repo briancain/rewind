@@ -4,13 +4,9 @@ use std::collections::HashMap;
 use transcode::state::AppState;
 
 async fn setup() -> AppState {
-    std::env::set_var("DYNAMODB_ENDPOINT", "http://localhost:8000");
-    std::env::set_var("AWS_ACCESS_KEY_ID", "test");
-    std::env::set_var("AWS_SECRET_ACCESS_KEY", "test");
-    std::env::set_var("AWS_DEFAULT_REGION", "us-west-2");
-    std::env::set_var("TABLE_PREFIX", "test_");
+    shared::testenv::init();
 
-    let sqs_endpoint = std::env::var("SQS_ENDPOINT").unwrap_or("http://localhost:4566".to_string());
+    let sqs_endpoint = shared::testenv::sqs_endpoint();
 
     let config = shared::config::ServiceConfig::from_env("transcode");
     let db = shared::dynamo::create_client(&config).await;
@@ -35,37 +31,38 @@ async fn setup() -> AppState {
     let queue_url = queue_resp.queue_url().unwrap().to_string();
 
     // Create videos table
-    let _ = db
-        .create_table()
-        .table_name("test_videos")
-        .key_schema(
-            aws_sdk_dynamodb::types::KeySchemaElement::builder()
-                .attribute_name("video_id")
-                .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            aws_sdk_dynamodb::types::AttributeDefinition::builder()
-                .attribute_name("video_id")
-                .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .provisioned_throughput(
-            aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
-                .read_capacity_units(5)
-                .write_capacity_units(5)
-                .build()
-                .unwrap(),
-        )
-        .send()
-        .await;
+    shared::testenv::create_table(
+        &db,
+        db.create_table()
+            .table_name("test_videos")
+            .key_schema(
+                aws_sdk_dynamodb::types::KeySchemaElement::builder()
+                    .attribute_name("video_id")
+                    .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                aws_sdk_dynamodb::types::AttributeDefinition::builder()
+                    .attribute_name("video_id")
+                    .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .provisioned_throughput(
+                aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
+                    .read_capacity_units(5)
+                    .write_capacity_units(5)
+                    .build()
+                    .unwrap(),
+            ),
+    )
+    .await;
 
     AppState {
         db,
         sqs,
-        s3: aws_sdk_s3::Client::new(&aws_config),
+        s3: shared::aws::s3_client().await,
         mediaconvert: None, // No MediaConvert in tests
         queue_url,
         output_bucket: "rewind-video-test".to_string(),
@@ -312,40 +309,37 @@ async fn completion_event_publishes_video_with_poster_frame() {
 // in `update_video_status` directly against DynamoDB-Local (no SQS needed).
 
 async fn videos_db() -> aws_sdk_dynamodb::Client {
-    std::env::set_var("DYNAMODB_ENDPOINT", "http://localhost:8000");
-    std::env::set_var("AWS_ACCESS_KEY_ID", "test");
-    std::env::set_var("AWS_SECRET_ACCESS_KEY", "test");
-    std::env::set_var("AWS_DEFAULT_REGION", "us-west-2");
-    std::env::set_var("TABLE_PREFIX", "test_");
+    shared::testenv::init();
     let config = shared::config::ServiceConfig::from_env("transcode");
     let db = shared::dynamo::create_client(&config).await;
-    // Create the videos table if it isn't already present (ignore the error when it exists).
-    let _ = db
-        .create_table()
-        .table_name("test_videos")
-        .key_schema(
-            aws_sdk_dynamodb::types::KeySchemaElement::builder()
-                .attribute_name("video_id")
-                .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            aws_sdk_dynamodb::types::AttributeDefinition::builder()
-                .attribute_name("video_id")
-                .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .provisioned_throughput(
-            aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
-                .read_capacity_units(5)
-                .write_capacity_units(5)
-                .build()
-                .unwrap(),
-        )
-        .send()
-        .await;
+    // Create the videos table if it isn't already present.
+    shared::testenv::create_table(
+        &db,
+        db.create_table()
+            .table_name("test_videos")
+            .key_schema(
+                aws_sdk_dynamodb::types::KeySchemaElement::builder()
+                    .attribute_name("video_id")
+                    .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                aws_sdk_dynamodb::types::AttributeDefinition::builder()
+                    .attribute_name("video_id")
+                    .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .provisioned_throughput(
+                aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
+                    .read_capacity_units(5)
+                    .write_capacity_units(5)
+                    .build()
+                    .unwrap(),
+            ),
+    )
+    .await;
     db
 }
 

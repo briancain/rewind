@@ -16,6 +16,7 @@ aws-sdk-dynamodb = { workspace = true }
 aws-sdk-sqs = { workspace = true }
 
 [dev-dependencies]
+shared = { path = "../shared", features = ["test-support"] }
 tower = { workspace = true }
 uuid = { workspace = true }
 reqwest = { version = "0.12", features = ["json"] }

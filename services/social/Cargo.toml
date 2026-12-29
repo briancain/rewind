@@ -16,6 +16,7 @@ uuid = { workspace = true }
 chrono = { workspace = true }
 
 [dev-dependencies]
+shared = { path = "../shared", features = ["test-support"] }
 identity = { path = "../identity", features = ["test-support"] }
 tower = { workspace = true }
 urlencoding = "2"

@@ -15,6 +15,8 @@ async fn body_json(resp: axum::http::Response<Body>) -> Value {
 }
 
 async fn setup() -> Router {
+    // The search client signs with the SDK's credentials, so the suite needs the test keys.
+    shared::testenv::init();
     let opensearch_url =
         std::env::var("OPENSEARCH_ENDPOINT").unwrap_or_else(|_| "http://localhost:9200".into());
 

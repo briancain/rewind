@@ -18,5 +18,6 @@ rand = { workspace = true }
 reqwest = { workspace = true }
 
 [dev-dependencies]
+shared = { path = "../shared", features = ["test-support"] }
 identity = { path = "../identity", features = ["test-support"] }
 tower = { workspace = true }

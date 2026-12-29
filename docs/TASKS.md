@@ -91,6 +91,15 @@ tracks work that isn't done yet.**
 
 ## Deferred (intentional — with rationale)
 
+- [ ] **Local development on AWS Emulator.** The integration tests run on AWS Emulator (DESIGN
+  §10.22), but `scripts/dev.sh` and `docker-compose.yml` still use DynamoDB Local and LocalStack.
+  Deferred because the emulator serves HTTPS only, with a self-signed certificate it makes anew on
+  every start: the browser would have to trust a new certificate after each restart before a
+  presigned upload goes straight to S3, and the certificate names only localhost, 127.0.0.1 and ::1,
+  so compose containers that reach it by service name fail TLS. Its state is also in memory only,
+  so seeded data goes with each restart. Revisit if the emulator gets a stable or configurable
+  certificate.
+
 - [ ] **Log-pipeline heartbeat for the CDN access log.** The `cdn-content-errors` alarm is a metric
   filter, so it fails *silent* — a broken CloudFront log delivery or a drifted field name makes it stop
   firing rather than alert. This is the same exposure the application log group's `IncomingLogEvents`

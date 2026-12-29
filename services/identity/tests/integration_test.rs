@@ -28,202 +28,182 @@ async fn setup_with(
     cache: shared::cache::Cache,
     callers: identity::callers::CallerAuth,
 ) -> axum::Router {
-    // Point at DynamoDB Local
-    std::env::set_var("DYNAMODB_ENDPOINT", "http://localhost:8000");
-    std::env::set_var("DISABLE_SES", "1");
-    std::env::set_var("AWS_ACCESS_KEY_ID", "test");
-    std::env::set_var("AWS_SECRET_ACCESS_KEY", "test");
-    std::env::set_var("AWS_DEFAULT_REGION", "us-west-2");
-    std::env::set_var("TABLE_PREFIX", "test_");
-
+    shared::testenv::init();
     let config = shared::config::ServiceConfig::from_env("identity");
     let db = shared::dynamo::create_client(&config).await;
 
     // Drop this suite's tables first so its schema always wins over a divergent one left in the
     // shared DynamoDB Local by another suite — notably the sessions `user-id-index` GSI that
     // change-password relies on, which other suites create test_sessions without (mirrors social).
-    for t in [
-        "test_users",
-        "test_sessions",
-        "test_verification_tokens",
-        "test_invite_codes",
-    ] {
-        let _ = db.delete_table().table_name(t).send().await;
-    }
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-
-    // Create tables (ignore errors if they already exist)
-    let _ = db
-        .create_table()
-        .table_name("test_users")
-        .key_schema(
-            aws_sdk_dynamodb::types::KeySchemaElement::builder()
-                .attribute_name("user_id")
-                .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            aws_sdk_dynamodb::types::AttributeDefinition::builder()
-                .attribute_name("user_id")
-                .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            aws_sdk_dynamodb::types::AttributeDefinition::builder()
-                .attribute_name("email")
-                .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .global_secondary_indexes(
-            aws_sdk_dynamodb::types::GlobalSecondaryIndex::builder()
-                .index_name("email-index")
-                .key_schema(
-                    aws_sdk_dynamodb::types::KeySchemaElement::builder()
-                        .attribute_name("email")
-                        .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
-                        .build()
-                        .unwrap(),
-                )
-                .projection(
-                    aws_sdk_dynamodb::types::Projection::builder()
-                        .projection_type(aws_sdk_dynamodb::types::ProjectionType::All)
-                        .build(),
-                )
-                .provisioned_throughput(
-                    aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
-                        .read_capacity_units(5)
-                        .write_capacity_units(5)
-                        .build()
-                        .unwrap(),
-                )
-                .build()
-                .unwrap(),
-        )
-        .provisioned_throughput(
-            aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
-                .read_capacity_units(5)
-                .write_capacity_units(5)
-                .build()
-                .unwrap(),
-        )
-        .send()
-        .await;
-
-    let _ = db
-        .create_table()
-        .table_name("test_sessions")
-        .key_schema(
-            aws_sdk_dynamodb::types::KeySchemaElement::builder()
-                .attribute_name("session_token")
-                .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            aws_sdk_dynamodb::types::AttributeDefinition::builder()
-                .attribute_name("session_token")
-                .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            aws_sdk_dynamodb::types::AttributeDefinition::builder()
-                .attribute_name("user_id")
-                .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .global_secondary_indexes(
-            aws_sdk_dynamodb::types::GlobalSecondaryIndex::builder()
-                .index_name("user-id-index")
-                .key_schema(
-                    aws_sdk_dynamodb::types::KeySchemaElement::builder()
-                        .attribute_name("user_id")
-                        .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
-                        .build()
-                        .unwrap(),
-                )
-                .projection(
-                    aws_sdk_dynamodb::types::Projection::builder()
-                        .projection_type(aws_sdk_dynamodb::types::ProjectionType::KeysOnly)
-                        .build(),
-                )
-                .provisioned_throughput(
-                    aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
-                        .read_capacity_units(5)
-                        .write_capacity_units(5)
-                        .build()
-                        .unwrap(),
-                )
-                .build()
-                .unwrap(),
-        )
-        .provisioned_throughput(
-            aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
-                .read_capacity_units(5)
-                .write_capacity_units(5)
-                .build()
-                .unwrap(),
-        )
-        .send()
-        .await;
-
-    let _ = db
-        .create_table()
-        .table_name("test_verification_tokens")
-        .key_schema(
-            aws_sdk_dynamodb::types::KeySchemaElement::builder()
-                .attribute_name("token")
-                .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            aws_sdk_dynamodb::types::AttributeDefinition::builder()
-                .attribute_name("token")
-                .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .provisioned_throughput(
-            aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
-                .read_capacity_units(5)
-                .write_capacity_units(5)
-                .build()
-                .unwrap(),
-        )
-        .send()
-        .await;
-
-    let _ = db
-        .create_table()
-        .table_name("test_invite_codes")
-        .key_schema(
-            aws_sdk_dynamodb::types::KeySchemaElement::builder()
-                .attribute_name("code")
-                .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            aws_sdk_dynamodb::types::AttributeDefinition::builder()
-                .attribute_name("code")
-                .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .provisioned_throughput(
-            aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
-                .read_capacity_units(5)
-                .write_capacity_units(5)
-                .build()
-                .unwrap(),
-        )
-        .send()
-        .await;
+    shared::testenv::delete_tables(
+        &db,
+        &[
+            "test_users",
+            "test_sessions",
+            "test_verification_tokens",
+            "test_invite_codes",
+        ],
+    )
+    .await;
+    let creates = vec![
+        db.create_table()
+            .table_name("test_users")
+            .key_schema(
+                aws_sdk_dynamodb::types::KeySchemaElement::builder()
+                    .attribute_name("user_id")
+                    .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                aws_sdk_dynamodb::types::AttributeDefinition::builder()
+                    .attribute_name("user_id")
+                    .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                aws_sdk_dynamodb::types::AttributeDefinition::builder()
+                    .attribute_name("email")
+                    .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .global_secondary_indexes(
+                aws_sdk_dynamodb::types::GlobalSecondaryIndex::builder()
+                    .index_name("email-index")
+                    .key_schema(
+                        aws_sdk_dynamodb::types::KeySchemaElement::builder()
+                            .attribute_name("email")
+                            .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
+                            .build()
+                            .unwrap(),
+                    )
+                    .projection(
+                        aws_sdk_dynamodb::types::Projection::builder()
+                            .projection_type(aws_sdk_dynamodb::types::ProjectionType::All)
+                            .build(),
+                    )
+                    .provisioned_throughput(
+                        aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
+                            .read_capacity_units(5)
+                            .write_capacity_units(5)
+                            .build()
+                            .unwrap(),
+                    )
+                    .build()
+                    .unwrap(),
+            )
+            .provisioned_throughput(
+                aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
+                    .read_capacity_units(5)
+                    .write_capacity_units(5)
+                    .build()
+                    .unwrap(),
+            ),
+        db.create_table()
+            .table_name("test_sessions")
+            .key_schema(
+                aws_sdk_dynamodb::types::KeySchemaElement::builder()
+                    .attribute_name("session_token")
+                    .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                aws_sdk_dynamodb::types::AttributeDefinition::builder()
+                    .attribute_name("session_token")
+                    .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                aws_sdk_dynamodb::types::AttributeDefinition::builder()
+                    .attribute_name("user_id")
+                    .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .global_secondary_indexes(
+                aws_sdk_dynamodb::types::GlobalSecondaryIndex::builder()
+                    .index_name("user-id-index")
+                    .key_schema(
+                        aws_sdk_dynamodb::types::KeySchemaElement::builder()
+                            .attribute_name("user_id")
+                            .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
+                            .build()
+                            .unwrap(),
+                    )
+                    .projection(
+                        aws_sdk_dynamodb::types::Projection::builder()
+                            .projection_type(aws_sdk_dynamodb::types::ProjectionType::KeysOnly)
+                            .build(),
+                    )
+                    .provisioned_throughput(
+                        aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
+                            .read_capacity_units(5)
+                            .write_capacity_units(5)
+                            .build()
+                            .unwrap(),
+                    )
+                    .build()
+                    .unwrap(),
+            )
+            .provisioned_throughput(
+                aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
+                    .read_capacity_units(5)
+                    .write_capacity_units(5)
+                    .build()
+                    .unwrap(),
+            ),
+        db.create_table()
+            .table_name("test_verification_tokens")
+            .key_schema(
+                aws_sdk_dynamodb::types::KeySchemaElement::builder()
+                    .attribute_name("token")
+                    .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                aws_sdk_dynamodb::types::AttributeDefinition::builder()
+                    .attribute_name("token")
+                    .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .provisioned_throughput(
+                aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
+                    .read_capacity_units(5)
+                    .write_capacity_units(5)
+                    .build()
+                    .unwrap(),
+            ),
+        db.create_table()
+            .table_name("test_invite_codes")
+            .key_schema(
+                aws_sdk_dynamodb::types::KeySchemaElement::builder()
+                    .attribute_name("code")
+                    .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                aws_sdk_dynamodb::types::AttributeDefinition::builder()
+                    .attribute_name("code")
+                    .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .provisioned_throughput(
+                aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
+                    .read_capacity_units(5)
+                    .write_capacity_units(5)
+                    .build()
+                    .unwrap(),
+            ),
+    ];
+    shared::testenv::create_tables(&db, creates).await;
 
     let state = identity::state::AppState {
         db,
@@ -245,12 +225,7 @@ async fn body_json(resp: axum::http::Response<Body>) -> Value {
 }
 
 async fn seed_invite_code(code: &str) {
-    let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
-        .endpoint_url("http://localhost:8000")
-        .region(aws_config::Region::new("us-west-2"))
-        .load()
-        .await;
-    let db = aws_sdk_dynamodb::Client::new(&config);
+    let db = shared::testenv::dynamo_client().await;
     let _ = db
         .put_item()
         .table_name("test_invite_codes")
@@ -271,12 +246,7 @@ async fn seed_invite_code(code: &str) {
 /// session-expiry enforcement (the DynamoDB-side TTL sweep is an AWS-managed background process and
 /// is not exercisable in tests).
 async fn seed_session(token: &str, user_id: &str, ttl_epoch: i64) {
-    let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
-        .endpoint_url("http://localhost:8000")
-        .region(aws_config::Region::new("us-west-2"))
-        .load()
-        .await;
-    let db = aws_sdk_dynamodb::Client::new(&config);
+    let db = shared::testenv::dynamo_client().await;
     let _ = db
         .put_item()
         .table_name("test_sessions")
@@ -352,9 +322,7 @@ async fn full_auth_flow() {
     assert_eq!(body["email_verified"], false);
 
     // 3. Verify email (get token from DDB directly)
-    std::env::set_var("DYNAMODB_ENDPOINT", "http://localhost:8000");
-    let config = shared::config::ServiceConfig::from_env("identity");
-    let db = shared::dynamo::create_client(&config).await;
+    let db = shared::testenv::dynamo_client().await;
 
     let tokens = db
         .scan()

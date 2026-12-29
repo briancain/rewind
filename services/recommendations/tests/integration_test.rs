@@ -1,5 +1,5 @@
-//! The service against stand-in catalog and social servers. The trending test needs DynamoDB Local
-//! on :8000; the others need nothing.
+//! The service against stand-in catalog and social servers. The trending test needs the local
+//! DynamoDB (`shared::testenv`); the others need nothing.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -385,34 +385,31 @@ async fn bad_queries_are_400_with_fixed_bodies() {
 
 #[tokio::test]
 async fn trending_item_with_non_public_ids_returns_none_of_them() {
-    std::env::set_var("DYNAMODB_ENDPOINT", "http://localhost:8000");
-    std::env::set_var("AWS_ACCESS_KEY_ID", "test");
-    std::env::set_var("AWS_SECRET_ACCESS_KEY", "test");
-    std::env::set_var("AWS_DEFAULT_REGION", "us-west-2");
-    std::env::set_var("TABLE_PREFIX", "test_");
+    shared::testenv::init();
     let config = shared::config::ServiceConfig::from_env("recommendations");
     let db = shared::dynamo::create_client(&config).await;
     let table = shared::tables::table("trending");
-    let _ = db
-        .create_table()
-        .table_name(&table)
-        .key_schema(
-            aws_sdk_dynamodb::types::KeySchemaElement::builder()
-                .attribute_name("region")
-                .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            aws_sdk_dynamodb::types::AttributeDefinition::builder()
-                .attribute_name("region")
-                .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .billing_mode(aws_sdk_dynamodb::types::BillingMode::PayPerRequest)
-        .send()
-        .await;
+    shared::testenv::create_table(
+        &db,
+        db.create_table()
+            .table_name(&table)
+            .key_schema(
+                aws_sdk_dynamodb::types::KeySchemaElement::builder()
+                    .attribute_name("region")
+                    .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                aws_sdk_dynamodb::types::AttributeDefinition::builder()
+                    .attribute_name("region")
+                    .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .billing_mode(aws_sdk_dynamodb::types::BillingMode::PayPerRequest),
+    )
+    .await;
     use aws_sdk_dynamodb::types::AttributeValue as A;
     let entry = |id: &str| {
         A::M(HashMap::from([

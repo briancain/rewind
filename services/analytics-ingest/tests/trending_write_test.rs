@@ -1,6 +1,6 @@
-//! The trending item's conditional write against DynamoDB Local: a newer day replaces the item, a
-//! same-day rerun replaces it, an older day is refused. Needs DynamoDB Local on :8000 (the stack
-//! `cargo test --all` uses).
+//! The trending item's conditional write against a local DynamoDB: a newer day replaces the item, a
+//! same-day rerun replaces it, an older day is refused. Needs the DynamoDB that `cargo test --all`
+//! uses (`shared::testenv`: AWS Emulator, or DynamoDB Local on :8000).
 
 use analytics_ingest::trending::{item, write, Entry};
 use aws_sdk_dynamodb::types::{
@@ -12,32 +12,30 @@ use chrono::{TimeZone, Utc};
 const TABLE: &str = "test_trending";
 
 async fn client() -> aws_sdk_dynamodb::Client {
-    std::env::set_var("DYNAMODB_ENDPOINT", "http://localhost:8000");
-    std::env::set_var("AWS_ACCESS_KEY_ID", "test");
-    std::env::set_var("AWS_SECRET_ACCESS_KEY", "test");
-    std::env::set_var("AWS_DEFAULT_REGION", "us-west-2");
+    shared::testenv::init();
     let config = shared::config::ServiceConfig::from_env("trending");
     let db = shared::dynamo::create_client(&config).await;
-    let _ = db
-        .create_table()
-        .table_name(TABLE)
-        .billing_mode(BillingMode::PayPerRequest)
-        .attribute_definitions(
-            AttributeDefinition::builder()
-                .attribute_name("region")
-                .attribute_type(ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .key_schema(
-            KeySchemaElement::builder()
-                .attribute_name("region")
-                .key_type(KeyType::Hash)
-                .build()
-                .unwrap(),
-        )
-        .send()
-        .await;
+    shared::testenv::create_table(
+        &db,
+        db.create_table()
+            .table_name(TABLE)
+            .billing_mode(BillingMode::PayPerRequest)
+            .attribute_definitions(
+                AttributeDefinition::builder()
+                    .attribute_name("region")
+                    .attribute_type(ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .key_schema(
+                KeySchemaElement::builder()
+                    .attribute_name("region")
+                    .key_type(KeyType::Hash)
+                    .build()
+                    .unwrap(),
+            ),
+    )
+    .await;
     db
 }
 

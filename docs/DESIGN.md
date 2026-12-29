@@ -750,6 +750,18 @@ The services tell each other what happened through RabbitMQ: transcode and video
 
 **Gaps kept on purpose.** No visibility-change event: the feed's own 30-second cache can still list a video made private until it expires, though the rail's check drops it. Envoy logs every response of 400 or more with its full path, so a failed `?ids=` call puts candidate ids, private ones included, in the sidecar logs operators can read. `discovery` runs at the restricted Pod Security level in warn and audit only, since catalog and search don't pass it yet. Social still serves a private video's comments and stats by id (§10.2).
 
+#### 10.22 Integration tests on AWS Emulator
+
+The Rust integration suites (`cargo test --all -- --test-threads=1`) run in CI against AWS Emulator, a local emulator of the AWS APIs, for DynamoDB, S3 and SQS. OpenSearch, Valkey and RabbitMQ stay real containers. AWS Emulator was chosen over DynamoDB Local and LocalStack because it signs and checks requests like AWS, serves HTTPS, and creates and deletes tables asynchronously, so the suites exercise the same signing, TLS and table lifecycle the services see in the cloud.
+
+**One test environment.** `shared::testenv` (feature `test-support`, enabled only from each crate's dev-dependencies) is the single place a suite gets its environment. `init()` always forces `TABLE_PREFIX=test_`, `DISABLE_SES=1` and `us-west-2`; it keeps any `DYNAMODB_ENDPOINT`, `S3_ENDPOINT` and `SQS_ENDPOINT` already set and otherwise defaults to DynamoDB Local on :8000 and LocalStack on :4566; and it sets fake static keys only when `AWS_SHARED_CREDENTIALS_FILE` is unset, because environment keys beat the credentials file and the emulator only accepts the per-run keys it writes there. So a plain `cargo test` still runs against DynamoDB Local and LocalStack, and the emulator is chosen by the environment alone.
+
+**Tables wait, never sleep.** `create_table` waits until the table and its indexes are ACTIVE, treats "already exists" as fine and fails on anything else; `delete_table` waits until DescribeTable says the table is gone, and waits out a table still being created. Suites that need their own indexes delete and recreate side by side (`delete_tables`, `create_tables`), since each step takes about a second or two on the emulator.
+
+**TLS.** The emulator makes a new certificate on every start. The AWS SDK trusts it through `SSL_CERT_FILE`, which the SDK reads once per process, so it is exported before `cargo test` starts and never set from a test. Requests a test sends itself (presigned S3 PUTs) use `testenv::http_client()`, a rustls client that adds the certificates in `SSL_CERT_FILE` as roots; the platform TLS stack on macOS ignores that file.
+
+**Running it.** CI installs a pinned, signature-checked emulator package, compiles the tests first and only then starts the emulator (its idle timeout counts from launch and deletes its keys and certificate when it fires), on 127.0.0.1 with authentication on and telemetry off, and exports `AWS_ENDPOINT_URL`, the three service endpoints, `SSL_CERT_FILE`, `AWS_SHARED_CREDENTIALS_FILE` and `AWS_EC2_METADATA_DISABLED`, with no static keys. `scripts/test-emulator.sh` does the same on a laptop: there is no macOS build, so it runs the pinned release in a finch container built from `docker/aws-emulator/Dockerfile`, published on 127.0.0.1 only, with the emulator's file directory mounted so the host reads the certificate and keys. Local development (`scripts/dev.sh`) stays on DynamoDB Local and LocalStack; see `docs/TASKS.md`.
+
 #### 10.12 Status
 
 The MVP and all the post-MVP work above are built and live in both regions, now behind SSO on a single

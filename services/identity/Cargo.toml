@@ -25,5 +25,6 @@ url = { workspace = true }
 test-support = []
 
 [dev-dependencies]
+shared = { path = "../shared", features = ["test-support"] }
 redis = { workspace = true }
 tower = { workspace = true }

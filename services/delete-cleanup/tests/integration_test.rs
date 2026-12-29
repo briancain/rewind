@@ -1,8 +1,8 @@
 //! Integration tests for the delete-cleanup worker.
 //!
 //! Mirrors `search/tests/sync_test.rs`: drives synthetic EventBridge-Pipes stream messages through
-//! the SQS consumer against the local stack (DynamoDB Local + LocalStack S3/SQS). The Pipe trigger
-//! and its `status == "deleted"` filter are infrastructure (no Pipes in LocalStack) and are
+//! the SQS consumer against the local stack (AWS Emulator, or DynamoDB Local + LocalStack S3/SQS). The
+//! Pipe trigger and its `status == "deleted"` filter are infrastructure (no Pipes locally) and are
 //! validated in cloud; here we prove the worker reclaims exactly the right data, only on a
 //! soft-delete, and idempotently.
 //!
@@ -25,13 +25,7 @@ const RAW_BUCKET: &str = "test-cleanup-raw";
 // --- setup -------------------------------------------------------------------------------------
 
 async fn setup() -> AppState {
-    std::env::set_var("DYNAMODB_ENDPOINT", "http://localhost:8000");
-    std::env::set_var("S3_ENDPOINT", "http://localhost:4566");
-    std::env::set_var("SQS_ENDPOINT", "http://localhost:4566");
-    std::env::set_var("AWS_ACCESS_KEY_ID", "test");
-    std::env::set_var("AWS_SECRET_ACCESS_KEY", "test");
-    std::env::set_var("AWS_DEFAULT_REGION", "us-west-2");
-    std::env::set_var("TABLE_PREFIX", "test_");
+    shared::testenv::init();
 
     let config = shared::config::ServiceConfig::from_env("delete-cleanup");
     let db = shared::dynamo::create_client(&config).await;
@@ -79,7 +73,7 @@ fn key(name: &str, kind: KeyType) -> KeySchemaElement {
         .unwrap()
 }
 
-/// Create a hash (+ optional range) table. Ignores errors so repeated runs are fine.
+/// Create a hash (+ optional range) table, or keep the one already there, and wait until ACTIVE.
 async fn create_kv_table(
     db: &aws_sdk_dynamodb::Client,
     name: &str,
@@ -97,23 +91,24 @@ async fn create_kv_table(
             .key_schema(key(r, KeyType::Range))
             .attribute_definitions(attr(r));
     }
-    let _ = b.send().await;
+    shared::testenv::create_table(db, b).await;
 }
 
 async fn create_tables(db: &aws_sdk_dynamodb::Client) {
     // Delete first so this test's schema (notably the video-id-index GSIs) always wins, regardless
     // of tables left by other suites in the shared DynamoDB Local (mirrors the social test).
-    for t in [
-        "test_comments",
-        "test_reactions",
-        "test_comment_reactions",
-        "test_video_stats",
-        "test_view_history",
-        "test_transcode_jobs",
-    ] {
-        let _ = db.delete_table().table_name(t).send().await;
-    }
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    shared::testenv::delete_tables(
+        db,
+        &[
+            "test_comments",
+            "test_reactions",
+            "test_comment_reactions",
+            "test_video_stats",
+            "test_view_history",
+            "test_transcode_jobs",
+        ],
+    )
+    .await;
 
     // Social tables keyed by video_id (matches the cascade schema).
     create_kv_table(db, "test_comments", "video_id", Some("comment_id")).await;
@@ -122,84 +117,56 @@ async fn create_tables(db: &aws_sdk_dynamodb::Client) {
     create_kv_table(db, "test_video_stats", "video_id", None).await;
 
     // view_history: PK=user_id, SK=watched_at, + video-id-index GSI (KEYS_ONLY).
-    let _ = db
-        .create_table()
-        .table_name("test_view_history")
-        .key_schema(key("user_id", KeyType::Hash))
-        .key_schema(key("watched_at", KeyType::Range))
-        .attribute_definitions(attr("user_id"))
-        .attribute_definitions(attr("watched_at"))
-        .attribute_definitions(attr("video_id"))
-        .global_secondary_indexes(
-            GlobalSecondaryIndex::builder()
-                .index_name("video-id-index")
-                .key_schema(key("video_id", KeyType::Hash))
-                .projection(
-                    Projection::builder()
-                        .projection_type(ProjectionType::KeysOnly)
-                        .build(),
-                )
-                .provisioned_throughput(pt())
-                .build()
-                .unwrap(),
-        )
-        .provisioned_throughput(pt())
-        .send()
-        .await;
+    shared::testenv::create_table(
+        db,
+        db.create_table()
+            .table_name("test_view_history")
+            .key_schema(key("user_id", KeyType::Hash))
+            .key_schema(key("watched_at", KeyType::Range))
+            .attribute_definitions(attr("user_id"))
+            .attribute_definitions(attr("watched_at"))
+            .attribute_definitions(attr("video_id"))
+            .global_secondary_indexes(
+                GlobalSecondaryIndex::builder()
+                    .index_name("video-id-index")
+                    .key_schema(key("video_id", KeyType::Hash))
+                    .projection(
+                        Projection::builder()
+                            .projection_type(ProjectionType::KeysOnly)
+                            .build(),
+                    )
+                    .provisioned_throughput(pt())
+                    .build()
+                    .unwrap(),
+            )
+            .provisioned_throughput(pt()),
+    )
+    .await;
 
     // transcode_jobs: PK=job_id, + video-id-index GSI (ALL).
-    let _ = db
-        .create_table()
-        .table_name("test_transcode_jobs")
-        .key_schema(key("job_id", KeyType::Hash))
-        .attribute_definitions(attr("job_id"))
-        .attribute_definitions(attr("video_id"))
-        .global_secondary_indexes(
-            GlobalSecondaryIndex::builder()
-                .index_name("video-id-index")
-                .key_schema(key("video_id", KeyType::Hash))
-                .projection(
-                    Projection::builder()
-                        .projection_type(ProjectionType::All)
-                        .build(),
-                )
-                .provisioned_throughput(pt())
-                .build()
-                .unwrap(),
-        )
-        .provisioned_throughput(pt())
-        .send()
-        .await;
-
-    for t in [
-        "test_comments",
-        "test_reactions",
-        "test_comment_reactions",
-        "test_video_stats",
-        "test_view_history",
-        "test_transcode_jobs",
-    ] {
-        wait_active(db, t).await;
-    }
-}
-
-async fn wait_active(db: &aws_sdk_dynamodb::Client, table: &str) {
-    for _ in 0..50 {
-        if let Ok(resp) = db.describe_table().table_name(table).send().await {
-            if let Some(t) = resp.table() {
-                let table_ready = t.table_status().map(|s| s.as_str()) == Some("ACTIVE");
-                let gsis_ready = t
-                    .global_secondary_indexes()
-                    .iter()
-                    .all(|g| g.index_status().map(|s| s.as_str()) == Some("ACTIVE"));
-                if table_ready && gsis_ready {
-                    return;
-                }
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    panic!("table {table} did not become ACTIVE");
+    shared::testenv::create_table(
+        db,
+        db.create_table()
+            .table_name("test_transcode_jobs")
+            .key_schema(key("job_id", KeyType::Hash))
+            .attribute_definitions(attr("job_id"))
+            .attribute_definitions(attr("video_id"))
+            .global_secondary_indexes(
+                GlobalSecondaryIndex::builder()
+                    .index_name("video-id-index")
+                    .key_schema(key("video_id", KeyType::Hash))
+                    .projection(
+                        Projection::builder()
+                            .projection_type(ProjectionType::All)
+                            .build(),
+                    )
+                    .provisioned_throughput(pt())
+                    .build()
+                    .unwrap(),
+            )
+            .provisioned_throughput(pt()),
+    )
+    .await;
 }
 
 async fn create_bucket(s3: &aws_sdk_s3::Client, name: &str) {
@@ -509,7 +476,6 @@ async fn non_delete_event_leaves_data_intact() {
 /// delete-cleanup worker doesn't need it, but the reconcile sweep scans it.
 async fn create_videos_table(db: &aws_sdk_dynamodb::Client) {
     create_kv_table(db, "test_videos", "video_id", None).await;
-    wait_active(db, "test_videos").await;
 }
 
 /// Put a `deleted` tombstone row with the given `deleted_at` into the videos table.

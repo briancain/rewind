@@ -20,18 +20,13 @@ async fn body_json(resp: axum::http::Response<Body>) -> Value {
 }
 
 async fn setup() -> Router {
-    std::env::set_var("DYNAMODB_ENDPOINT", "http://localhost:8000");
-    std::env::set_var("S3_ENDPOINT", "http://localhost:4566");
-    std::env::set_var("AWS_ACCESS_KEY_ID", "test");
-    std::env::set_var("AWS_SECRET_ACCESS_KEY", "test");
-    std::env::set_var("AWS_DEFAULT_REGION", "us-west-2");
-    std::env::set_var("TABLE_PREFIX", "test_");
+    shared::testenv::init();
 
     let config = shared::config::ServiceConfig::from_env("streaming");
     let db = shared::dynamo::create_client(&config).await;
 
     let s3_config = aws_config::defaults(aws_config::BehaviorVersion::latest())
-        .endpoint_url("http://localhost:4566")
+        .endpoint_url(shared::testenv::s3_endpoint())
         .load()
         .await;
     let s3 = aws_sdk_s3::Client::from_conf(
@@ -41,35 +36,35 @@ async fn setup() -> Router {
     );
 
     // Create videos table
-    let _ = db.delete_table().table_name("test_videos").send().await;
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    shared::testenv::delete_table(&db, "test_videos").await;
 
-    let _ = db
-        .create_table()
-        .table_name("test_videos")
-        .key_schema(
-            KeySchemaElement::builder()
-                .attribute_name("video_id")
-                .key_type(KeyType::Hash)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            AttributeDefinition::builder()
-                .attribute_name("video_id")
-                .attribute_type(ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .provisioned_throughput(
-            ProvisionedThroughput::builder()
-                .read_capacity_units(5)
-                .write_capacity_units(5)
-                .build()
-                .unwrap(),
-        )
-        .send()
-        .await;
+    shared::testenv::create_table(
+        &db,
+        db.create_table()
+            .table_name("test_videos")
+            .key_schema(
+                KeySchemaElement::builder()
+                    .attribute_name("video_id")
+                    .key_type(KeyType::Hash)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                AttributeDefinition::builder()
+                    .attribute_name("video_id")
+                    .attribute_type(ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .provisioned_throughput(
+                ProvisionedThroughput::builder()
+                    .read_capacity_units(5)
+                    .write_capacity_units(5)
+                    .build()
+                    .unwrap(),
+            ),
+    )
+    .await;
 
     // Insert a test video with s3_key (published, legacy progressive -> served via presign)
     let mut item = std::collections::HashMap::new();

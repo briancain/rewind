@@ -3,6 +3,10 @@ name = "shared"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# Test-only helpers for the integration suites (src/testenv.rs). Never enabled in a service build.
+test-support = []
+
 [dependencies]
 axum = { workspace = true }
 tokio = { workspace = true }

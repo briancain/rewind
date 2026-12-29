@@ -20,4 +20,5 @@ aws-sdk-athena = { workspace = true }
 aws-sdk-dynamodb = { workspace = true }
 
 [dev-dependencies]
+shared = { path = "../shared", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }

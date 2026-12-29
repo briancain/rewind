@@ -14,13 +14,6 @@ jobs:
     name: Rust (lint + test)
     runs-on: ubuntu-latest
     services:
-      localstack:
-        image: localstack/localstack:4.4
-        ports:
-          - 127.0.0.1:4566:4566
-        env:
-          SERVICES: s3,sqs
-          GATEWAY_LISTEN: 0.0.0.0:4566
       opensearch:
         image: opensearchproject/opensearch:2
         ports:
@@ -30,20 +23,16 @@ jobs:
           DISABLE_SECURITY_PLUGIN: "true"
     steps:
       - uses: actions/checkout@v4
-      # The Rust workspace (many AWS SDK crates + reqwest/rustls/aws-lc) plus the three
-      # localstack/opensearch/dynamodb service images fill the ~14 GB runner disk during the
-      # `cargo test --all` link step, making `ld` die with SIGBUS. Reclaim the large preinstalled
-      # toolchains we never use (Android SDK, .NET, GHC/Haskell, CodeQL) for build headroom.
+      # The Rust workspace (many AWS SDK crates + reqwest/rustls/aws-lc) plus the service images
+      # fill the ~14 GB runner disk during the `cargo test --all` link step, making `ld` die with
+      # SIGBUS. Reclaim the large preinstalled toolchains we never use (Android SDK, .NET,
+      # GHC/Haskell, CodeQL) for build headroom.
       - name: Free up disk space
         run: |
           echo "Before:"; df -h /
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
             /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           echo "After:"; df -h /
-      - name: Start DynamoDB Local
-        run: |
-          docker run -d --name dynamodb-local -p 127.0.0.1:8000:8000 amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb -inMemory
-          sleep 2
       # The identity cache test needs a Valkey; its password is made up per run, never stored.
       - name: Start Valkey
         run: |
@@ -86,17 +75,67 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
         working-directory: services
+      # Compile before the emulator starts: its idle timeout counts from launch, and when it fires
+      # the emulator deletes its certificate and keys.
+      - name: Build tests
+        run: cargo test --all --no-run
+        working-directory: services
+      # AWS Emulator serves DynamoDB, S3 and SQS for the integration tests (docs/DESIGN.md
+      # §10.22). The release is pinned, since several ship a day, and the package's signature is
+      # checked against the AWS publishing key by its fingerprint before it is installed.
+      - name: Install AWS Emulator
+        env:
+          EMULATOR_PACKAGE: aws-emulator_1.0.1506-1_amd64.deb
+          EMULATOR_KEY_FINGERPRINT: 98BCF336A3BE53B734E967C52E5BF49BD940F624
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          base=https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS
+          curl -fsSLO "$base/$EMULATOR_PACKAGE"
+          curl -fsSLO "$base/$EMULATOR_PACKAGE.sig"
+          curl -fsSLo aws-publishing.asc https://downloads.aws.com/keys/gpg/current.asc
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --import aws-publishing.asc
+          # A good signature from any key in the file isn't enough: require one made by the pinned key
+          # (VALIDSIG's last field is the primary key's fingerprint).
+          gpg --batch --status-fd 1 --verify "$EMULATOR_PACKAGE.sig" "$EMULATOR_PACKAGE" \
+            | grep -E "^\[GNUPG:\] VALIDSIG .* $EMULATOR_KEY_FINGERPRINT\$" > /dev/null
+          sudo apt-get install -y "./$EMULATOR_PACKAGE"
+          aws-emulator -v
+      # Loopback only (the default bind), signatures checked, no telemetry. The certificate and the
+      # per-run keys are paths under $HOME, so they go to the Tests step through $GITHUB_ENV.
+      - name: Start AWS Emulator
+        run: |
+          nohup aws-emulator -b 127.0.0.1 -p 9297 -a on -t off --idle-timeout 3600 \
+            > "$RUNNER_TEMP/aws-emulator.log" 2>&1 &
+          files="$HOME/.aws/emulator/9297"
+          for i in $(seq 1 30); do
+            if curl -sf --cacert "$files/ca.pem" https://127.0.0.1:9297/__admin/health >/dev/null 2>&1 \
+              && [ -f "$files/emulator_credentials" ]; then
+              echo "SSL_CERT_FILE=$files/ca.pem" >> "$GITHUB_ENV"
+              echo "AWS_SHARED_CREDENTIALS_FILE=$files/emulator_credentials" >> "$GITHUB_ENV"
+              echo "AWS Emulator is up"; exit 0
+            fi
+            sleep 1
+          done
+          echo "AWS Emulator did not start"; tail -n 50 "$RUNNER_TEMP/aws-emulator.log"
+          exit 1
+      # No static keys here: environment keys beat AWS_SHARED_CREDENTIALS_FILE, and the emulator
+      # only accepts the keys it wrote there. AWS_ENDPOINT_URL catches any client built without an
+      # explicit endpoint, so nothing a test does reaches AWS.
       - name: Tests
         run: cargo test --all -- --test-threads=1
         working-directory: services
         env:
-          DYNAMODB_ENDPOINT: http://localhost:8000
-          S3_ENDPOINT: http://localhost:4566
-          SQS_ENDPOINT: http://localhost:4566
+          AWS_ENDPOINT_URL: https://127.0.0.1:9297
+          DYNAMODB_ENDPOINT: https://127.0.0.1:9297
+          S3_ENDPOINT: https://127.0.0.1:9297
+          SQS_ENDPOINT: https://127.0.0.1:9297
+          AWS_EC2_METADATA_DISABLED: "true"
+          AWS_CONFIG_FILE: /dev/null
           OPENSEARCH_ENDPOINT: http://localhost:9200
           DISABLE_SES: "1"
-          AWS_ACCESS_KEY_ID: test
-          AWS_SECRET_ACCESS_KEY: test
           AWS_DEFAULT_REGION: us-west-2
           AMQP_HOST: 127.0.0.1
           AMQP_USERNAME: rewind

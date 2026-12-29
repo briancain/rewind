@@ -303,7 +303,7 @@ Locally, `./scripts/dev.sh` runs it on port 8088, and `./scripts/seed-local.sh` 
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on every push and PR:
 
-- **Rust** — `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --all` (against LocalStack / OpenSearch / DynamoDB Local / Valkey / RabbitMQ containers)
+- **Rust**: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --all` (against AWS Emulator for DynamoDB, S3 and SQS, plus OpenSearch / Valkey / RabbitMQ containers)
 - **Frontend** — lint, type-check, tests
 - **Terraform** — `fmt -check` + `validate`
 - **Helm** — `lint` + `template` (every chart, and each service rendered with its mesh values)
@@ -312,10 +312,32 @@ No automated deploy (CD) yet — see [Deployment](#deployment).
 
 ## Tests
 
-```bash
-# Backend
-cd services && cargo test --all -- --test-threads=1
+The Rust integration suites need DynamoDB, S3, SQS, OpenSearch, Valkey and RabbitMQ. There are two
+ways to give them those.
 
-# Frontend
+**AWS Emulator (what CI uses).** One script starts a pinned AWS Emulator and the other containers in
+finch, on 127.0.0.1 only, runs the whole suite and removes the containers afterwards:
+
+```bash
+./scripts/test-emulator.sh                          # cargo test --all -- --test-threads=1
+./scripts/test-emulator.sh -p identity -p video-catalog   # some crates only
+```
+
+The first run builds the emulator image from `docker/aws-emulator/Dockerfile`. The emulator writes
+its certificate and per-run keys under `~/.aws/emulator` (set `REWIND_EMULATOR_DIR` to use another
+folder) and deletes them when it stops.
+
+**DynamoDB Local and LocalStack.** With no emulator environment set, the suites default to DynamoDB
+Local on :8000 and LocalStack on :4566 with fake keys (`shared::testenv`). Start those, OpenSearch on
+:9200, Valkey on :6379 and RabbitMQ on :5672, all published on 127.0.0.1, export `VALKEY_PASSWORD`
+and `AMQP_HOST`, `AMQP_USERNAME`, `AMQP_PASSWORD`, `AMQP_VHOST=/`, then:
+
+```bash
+cd services && cargo test --all -- --test-threads=1
+```
+
+Frontend:
+
+```bash
 cd frontend && npm test
 ```

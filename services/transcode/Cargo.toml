@@ -20,6 +20,7 @@ reqwest = { version = "0.12", features = ["json"] }
 chrono = { workspace = true }
 
 [dev-dependencies]
+shared = { path = "../shared", features = ["test-support"] }
 tower = { workspace = true }
 uuid = { workspace = true }
 serde_json = { workspace = true }

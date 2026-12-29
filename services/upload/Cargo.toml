@@ -17,6 +17,7 @@ aws-sdk-sqs = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+shared = { path = "../shared", features = ["test-support"] }
 identity = { path = "../identity", features = ["test-support"] }
 tower = { workspace = true }
 reqwest = { version = "0.12", features = ["json"] }

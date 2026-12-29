@@ -9,14 +9,10 @@ use tower::ServiceExt;
 use upload::{handlers, state::AppState};
 
 async fn setup() -> (Router, String) {
-    std::env::set_var("DYNAMODB_ENDPOINT", "http://localhost:8000");
-    std::env::set_var("AWS_ACCESS_KEY_ID", "test");
-    std::env::set_var("AWS_SECRET_ACCESS_KEY", "test");
-    std::env::set_var("AWS_DEFAULT_REGION", "us-west-2");
-    std::env::set_var("TABLE_PREFIX", "test_");
+    shared::testenv::init();
 
-    let s3_endpoint = std::env::var("S3_ENDPOINT").unwrap_or("http://localhost:4566".to_string());
-    let sqs_endpoint = std::env::var("SQS_ENDPOINT").unwrap_or("http://localhost:4566".to_string());
+    let s3_endpoint = shared::testenv::s3_endpoint();
+    let sqs_endpoint = shared::testenv::sqs_endpoint();
 
     let config = shared::config::ServiceConfig::from_env("upload");
     let db = shared::dynamo::create_client(&config).await;
@@ -67,32 +63,33 @@ async fn setup() -> (Router, String) {
     let queue_url = queue_resp.queue_url().unwrap().to_string();
 
     // Create sessions table + fake session
-    let _ = db
-        .create_table()
-        .table_name("test_sessions")
-        .key_schema(
-            aws_sdk_dynamodb::types::KeySchemaElement::builder()
-                .attribute_name("session_token")
-                .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            aws_sdk_dynamodb::types::AttributeDefinition::builder()
-                .attribute_name("session_token")
-                .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .provisioned_throughput(
-            aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
-                .read_capacity_units(5)
-                .write_capacity_units(5)
-                .build()
-                .unwrap(),
-        )
-        .send()
-        .await;
+    shared::testenv::create_table(
+        &db,
+        db.create_table()
+            .table_name("test_sessions")
+            .key_schema(
+                aws_sdk_dynamodb::types::KeySchemaElement::builder()
+                    .attribute_name("session_token")
+                    .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                aws_sdk_dynamodb::types::AttributeDefinition::builder()
+                    .attribute_name("session_token")
+                    .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .provisioned_throughput(
+                aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
+                    .read_capacity_units(5)
+                    .write_capacity_units(5)
+                    .build()
+                    .unwrap(),
+            ),
+    )
+    .await;
 
     let token = format!("tok-{}", uuid::Uuid::new_v4());
     let mut session = std::collections::HashMap::new();
@@ -113,32 +110,33 @@ async fn setup() -> (Router, String) {
         .unwrap();
 
     // Videos table, for the ownership lookup. Hash key only; suites that need its GSIs recreate it.
-    let _ = db
-        .create_table()
-        .table_name("test_videos")
-        .key_schema(
-            aws_sdk_dynamodb::types::KeySchemaElement::builder()
-                .attribute_name("video_id")
-                .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            aws_sdk_dynamodb::types::AttributeDefinition::builder()
-                .attribute_name("video_id")
-                .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .provisioned_throughput(
-            aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
-                .read_capacity_units(5)
-                .write_capacity_units(5)
-                .build()
-                .unwrap(),
-        )
-        .send()
-        .await;
+    shared::testenv::create_table(
+        &db,
+        db.create_table()
+            .table_name("test_videos")
+            .key_schema(
+                aws_sdk_dynamodb::types::KeySchemaElement::builder()
+                    .attribute_name("video_id")
+                    .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                aws_sdk_dynamodb::types::AttributeDefinition::builder()
+                    .attribute_name("video_id")
+                    .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .provisioned_throughput(
+                aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
+                    .read_capacity_units(5)
+                    .write_capacity_units(5)
+                    .build()
+                    .unwrap(),
+            ),
+    )
+    .await;
 
     let state = AppState {
         auth: shared::auth::AuthClient::new(
@@ -331,7 +329,7 @@ async fn full_upload_flow() {
     let presigned_url = body["presigned_urls"][0].as_str().unwrap();
 
     // 2. Upload a part using the presigned URL
-    let client = reqwest::Client::new();
+    let client = shared::testenv::http_client();
     let upload_resp = client
         .put(presigned_url)
         .body(b"fake video content".to_vec())
@@ -404,7 +402,7 @@ async fn multipart_upload_assembles_via_list_parts() {
     let urls = body["presigned_urls"].as_array().unwrap();
     assert_eq!(urls.len(), 2);
 
-    let client = reqwest::Client::new();
+    let client = shared::testenv::http_client();
     for (i, url) in urls.iter().enumerate() {
         let byte = b'a' + i as u8;
         let part = client
@@ -671,7 +669,7 @@ async fn complete_by_non_owner_is_forbidden() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_json(resp).await;
-    let part = reqwest::Client::new()
+    let part = shared::testenv::http_client()
         .put(body["presigned_urls"][0].as_str().unwrap())
         .body(b"fake video content".to_vec())
         .send()

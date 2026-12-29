@@ -11,6 +11,8 @@ pub mod metrics;
 pub mod middleware;
 pub mod server;
 pub mod tables;
+#[cfg(feature = "test-support")]
+pub mod testenv;
 pub mod tracing_setup;
 pub mod validate;
 pub mod video;

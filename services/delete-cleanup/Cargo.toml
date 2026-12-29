@@ -17,6 +17,7 @@ aws-sdk-cloudfront = { workspace = true }
 chrono = { workspace = true }
 
 [dev-dependencies]
+shared = { path = "../shared", features = ["test-support"] }
 tower = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }

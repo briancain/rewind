@@ -32,159 +32,135 @@ async fn setup() -> (Router, String) {
 
 /// `social`: the stats service to call; `None` starts a stand-in that reports 5 views per video.
 async fn setup_with_social(social: Option<String>) -> (Router, String) {
-    std::env::set_var("DYNAMODB_ENDPOINT", "http://localhost:8000");
-    std::env::set_var("AWS_ACCESS_KEY_ID", "test");
-    std::env::set_var("AWS_SECRET_ACCESS_KEY", "test");
-    std::env::set_var("AWS_DEFAULT_REGION", "us-west-2");
-    std::env::set_var("TABLE_PREFIX", "test_");
+    shared::testenv::init();
 
     let config = shared::config::ServiceConfig::from_env("video-catalog");
     let db = shared::dynamo::create_client(&config).await;
 
     // Delete videos table if it exists (ensures GSIs are created fresh)
-    let _ = db.delete_table().table_name("test_videos").send().await;
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    shared::testenv::delete_table(&db, "test_videos").await;
 
     // Create videos table
-    let _ = db
-        .create_table()
-        .table_name("test_videos")
-        .key_schema(
-            aws_sdk_dynamodb::types::KeySchemaElement::builder()
-                .attribute_name("video_id")
-                .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            aws_sdk_dynamodb::types::AttributeDefinition::builder()
-                .attribute_name("video_id")
-                .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            aws_sdk_dynamodb::types::AttributeDefinition::builder()
-                .attribute_name("channel_id")
-                .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            aws_sdk_dynamodb::types::AttributeDefinition::builder()
-                .attribute_name("status")
-                .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .global_secondary_indexes(
-            aws_sdk_dynamodb::types::GlobalSecondaryIndex::builder()
-                .index_name("channel-index")
-                .key_schema(
-                    aws_sdk_dynamodb::types::KeySchemaElement::builder()
-                        .attribute_name("channel_id")
-                        .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
-                        .build()
-                        .unwrap(),
-                )
-                .projection(
-                    aws_sdk_dynamodb::types::Projection::builder()
-                        .projection_type(aws_sdk_dynamodb::types::ProjectionType::All)
-                        .build(),
-                )
-                .provisioned_throughput(
-                    aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
-                        .read_capacity_units(5)
-                        .write_capacity_units(5)
-                        .build()
-                        .unwrap(),
-                )
-                .build()
-                .unwrap(),
-        )
-        .global_secondary_indexes(
-            aws_sdk_dynamodb::types::GlobalSecondaryIndex::builder()
-                .index_name("status-index")
-                .key_schema(
-                    aws_sdk_dynamodb::types::KeySchemaElement::builder()
-                        .attribute_name("status")
-                        .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
-                        .build()
-                        .unwrap(),
-                )
-                .projection(
-                    aws_sdk_dynamodb::types::Projection::builder()
-                        .projection_type(aws_sdk_dynamodb::types::ProjectionType::All)
-                        .build(),
-                )
-                .provisioned_throughput(
-                    aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
-                        .read_capacity_units(5)
-                        .write_capacity_units(5)
-                        .build()
-                        .unwrap(),
-                )
-                .build()
-                .unwrap(),
-        )
-        .provisioned_throughput(
-            aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
-                .read_capacity_units(5)
-                .write_capacity_units(5)
-                .build()
-                .unwrap(),
-        )
-        .send()
-        .await;
-
-    // Wait for table and GSIs to become active
-    loop {
-        let desc = db
-            .describe_table()
+    shared::testenv::create_table(
+        &db,
+        db.create_table()
             .table_name("test_videos")
-            .send()
-            .await
-            .unwrap();
-        let table = desc.table().unwrap();
-        let table_active =
-            table.table_status() == Some(&aws_sdk_dynamodb::types::TableStatus::Active);
-        let gsis_active = table
-            .global_secondary_indexes()
-            .iter()
-            .all(|gsi| gsi.index_status() == Some(&aws_sdk_dynamodb::types::IndexStatus::Active));
-        if table_active && gsis_active {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
+            .key_schema(
+                aws_sdk_dynamodb::types::KeySchemaElement::builder()
+                    .attribute_name("video_id")
+                    .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                aws_sdk_dynamodb::types::AttributeDefinition::builder()
+                    .attribute_name("video_id")
+                    .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                aws_sdk_dynamodb::types::AttributeDefinition::builder()
+                    .attribute_name("channel_id")
+                    .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                aws_sdk_dynamodb::types::AttributeDefinition::builder()
+                    .attribute_name("status")
+                    .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .global_secondary_indexes(
+                aws_sdk_dynamodb::types::GlobalSecondaryIndex::builder()
+                    .index_name("channel-index")
+                    .key_schema(
+                        aws_sdk_dynamodb::types::KeySchemaElement::builder()
+                            .attribute_name("channel_id")
+                            .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
+                            .build()
+                            .unwrap(),
+                    )
+                    .projection(
+                        aws_sdk_dynamodb::types::Projection::builder()
+                            .projection_type(aws_sdk_dynamodb::types::ProjectionType::All)
+                            .build(),
+                    )
+                    .provisioned_throughput(
+                        aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
+                            .read_capacity_units(5)
+                            .write_capacity_units(5)
+                            .build()
+                            .unwrap(),
+                    )
+                    .build()
+                    .unwrap(),
+            )
+            .global_secondary_indexes(
+                aws_sdk_dynamodb::types::GlobalSecondaryIndex::builder()
+                    .index_name("status-index")
+                    .key_schema(
+                        aws_sdk_dynamodb::types::KeySchemaElement::builder()
+                            .attribute_name("status")
+                            .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
+                            .build()
+                            .unwrap(),
+                    )
+                    .projection(
+                        aws_sdk_dynamodb::types::Projection::builder()
+                            .projection_type(aws_sdk_dynamodb::types::ProjectionType::All)
+                            .build(),
+                    )
+                    .provisioned_throughput(
+                        aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
+                            .read_capacity_units(5)
+                            .write_capacity_units(5)
+                            .build()
+                            .unwrap(),
+                    )
+                    .build()
+                    .unwrap(),
+            )
+            .provisioned_throughput(
+                aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
+                    .read_capacity_units(5)
+                    .write_capacity_units(5)
+                    .build()
+                    .unwrap(),
+            ),
+    )
+    .await;
 
     // Create sessions table (for auth)
-    let _ = db
-        .create_table()
-        .table_name("test_sessions")
-        .key_schema(
-            aws_sdk_dynamodb::types::KeySchemaElement::builder()
-                .attribute_name("session_token")
-                .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            aws_sdk_dynamodb::types::AttributeDefinition::builder()
-                .attribute_name("session_token")
-                .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .provisioned_throughput(
-            aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
-                .read_capacity_units(5)
-                .write_capacity_units(5)
-                .build()
-                .unwrap(),
-        )
-        .send()
-        .await;
+    shared::testenv::create_table(
+        &db,
+        db.create_table()
+            .table_name("test_sessions")
+            .key_schema(
+                aws_sdk_dynamodb::types::KeySchemaElement::builder()
+                    .attribute_name("session_token")
+                    .key_type(aws_sdk_dynamodb::types::KeyType::Hash)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                aws_sdk_dynamodb::types::AttributeDefinition::builder()
+                    .attribute_name("session_token")
+                    .attribute_type(aws_sdk_dynamodb::types::ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .provisioned_throughput(
+                aws_sdk_dynamodb::types::ProvisionedThroughput::builder()
+                    .read_capacity_units(5)
+                    .write_capacity_units(5)
+                    .build()
+                    .unwrap(),
+            ),
+    )
+    .await;
 
     // Create a fake session for testing
     let user_id = format!("user-{}", uuid::Uuid::new_v4());
@@ -364,9 +340,7 @@ async fn owner_enforcement() {
     let (app, _token) = setup().await;
 
     // Create a different user's session
-    std::env::set_var("DYNAMODB_ENDPOINT", "http://localhost:8000");
-    let config = shared::config::ServiceConfig::from_env("video-catalog");
-    let db = shared::dynamo::create_client(&config).await;
+    let db = shared::testenv::dynamo_client().await;
 
     let other_token = format!("tok-other-{}", uuid::Uuid::new_v4());
     let mut session = std::collections::HashMap::new();
@@ -687,9 +661,7 @@ async fn unlisted_is_listed_only_to_the_owner() {
     );
 
     // A different signed-in user must NOT see it.
-    std::env::set_var("DYNAMODB_ENDPOINT", "http://localhost:8000");
-    let config = shared::config::ServiceConfig::from_env("video-catalog");
-    let db = shared::dynamo::create_client(&config).await;
+    let db = shared::testenv::dynamo_client().await;
     let other_token = format!("tok-other-{}", uuid::Uuid::new_v4());
     let mut session = std::collections::HashMap::new();
     session.insert(

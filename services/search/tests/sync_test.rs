@@ -2,8 +2,8 @@
 //! - the SQS consumer applying synthetic EventBridge-Pipes stream messages, and
 //! - the /reindex backfill scanning the videos table.
 //!
-//! Requires the local stack (LocalStack SQS, DynamoDB Local, OpenSearch), exactly like the CI
-//! `rust` job. Document presence is checked via OpenSearch GET _doc/{id}, which is realtime and so
+//! Requires SQS and DynamoDB (AWS Emulator, or LocalStack and DynamoDB Local) plus OpenSearch,
+//! exactly like the CI `rust` job. Document presence is checked via OpenSearch GET _doc/{id}, which is realtime and so
 //! needs no index refresh.
 
 use aws_config::BehaviorVersion;
@@ -16,7 +16,10 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+/// Every test starts here, so this also sets up the test environment (the search client signs
+/// with the SDK's credentials).
 fn opensearch_url() -> String {
+    shared::testenv::init();
     std::env::var("OPENSEARCH_ENDPOINT").unwrap_or_else(|_| "http://localhost:9200".into())
 }
 
@@ -68,7 +71,7 @@ fn pipe_message(event: &str, video_id: &str, status: &str, visibility: &str) -> 
 }
 
 async fn sqs_client() -> aws_sdk_sqs::Client {
-    let endpoint = std::env::var("SQS_ENDPOINT").unwrap_or_else(|_| "http://localhost:4566".into());
+    let endpoint = shared::testenv::sqs_endpoint();
     let cfg = aws_config::defaults(BehaviorVersion::latest()).load().await;
     let scfg = aws_sdk_sqs::config::Builder::from(&cfg)
         .endpoint_url(endpoint)
@@ -195,8 +198,7 @@ async fn consumer_draft_not_indexed_and_remove_deletes() {
 // --- /reindex backfill ---
 
 async fn dynamo_client() -> aws_sdk_dynamodb::Client {
-    let endpoint =
-        std::env::var("DYNAMODB_ENDPOINT").unwrap_or_else(|_| "http://localhost:8000".into());
+    let endpoint = shared::testenv::dynamodb_endpoint();
     let cfg = aws_config::defaults(BehaviorVersion::latest()).load().await;
     let dcfg = aws_sdk_dynamodb::config::Builder::from(&cfg)
         .endpoint_url(endpoint)
@@ -205,32 +207,33 @@ async fn dynamo_client() -> aws_sdk_dynamodb::Client {
 }
 
 async fn create_videos_table(db: &aws_sdk_dynamodb::Client, table: &str) {
-    let _ = db
-        .create_table()
-        .table_name(table)
-        .key_schema(
-            KeySchemaElement::builder()
-                .attribute_name("video_id")
-                .key_type(KeyType::Hash)
-                .build()
-                .unwrap(),
-        )
-        .attribute_definitions(
-            AttributeDefinition::builder()
-                .attribute_name("video_id")
-                .attribute_type(ScalarAttributeType::S)
-                .build()
-                .unwrap(),
-        )
-        .provisioned_throughput(
-            ProvisionedThroughput::builder()
-                .read_capacity_units(5)
-                .write_capacity_units(5)
-                .build()
-                .unwrap(),
-        )
-        .send()
-        .await;
+    shared::testenv::create_table(
+        db,
+        db.create_table()
+            .table_name(table)
+            .key_schema(
+                KeySchemaElement::builder()
+                    .attribute_name("video_id")
+                    .key_type(KeyType::Hash)
+                    .build()
+                    .unwrap(),
+            )
+            .attribute_definitions(
+                AttributeDefinition::builder()
+                    .attribute_name("video_id")
+                    .attribute_type(ScalarAttributeType::S)
+                    .build()
+                    .unwrap(),
+            )
+            .provisioned_throughput(
+                ProvisionedThroughput::builder()
+                    .read_capacity_units(5)
+                    .write_capacity_units(5)
+                    .build()
+                    .unwrap(),
+            ),
+    )
+    .await;
 }
 
 async fn put_video(
@@ -270,12 +273,14 @@ async fn reindex_backfills_only_public_published() {
     clean_index(&opensearch_url).await;
     let client = SearchClient::new(&opensearch_url).await.unwrap();
 
+    // Built before the prefix is set: the test environment's setup forces the shared prefix.
+    let db = dynamo_client().await;
+
     // Isolate this test with a unique table prefix (reindex scans tables::table("videos")).
     let prefix = format!("searchit-{}-", Uuid::new_v4());
     std::env::set_var("TABLE_PREFIX", &prefix);
     let table = format!("{prefix}videos");
 
-    let db = dynamo_client().await;
     create_videos_table(&db, &table).await;
 
     // Mixed table: two eligible, two not.
