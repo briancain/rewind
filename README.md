@@ -12,8 +12,8 @@ Video streaming platform — YouTube/Netflix hybrid built with Rust microservice
 - **Multi-region:** Active/active across us-west-2 + us-east-2 — **live** (DynamoDB Global Tables, bidirectional S3 CRR, CloudFront origin group, Route 53 latency + health-check failover)
 
 See [docs/DESIGN.md](docs/DESIGN.md) for architecture decisions, and [docs/TASKS.md](docs/TASKS.md) for the backlog.
-The system diagram lives in [`docs/architecture.svg`](docs/architecture.svg) (source:
-[`docs/architecture.mmd`](docs/architecture.mmd)).
+[docs/architecture.md](docs/architecture.md) has the system diagram, drawn with the official AWS
+icons, and how to redraw it.
 
 ## Local Development
 

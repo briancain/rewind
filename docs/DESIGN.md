@@ -44,6 +44,7 @@ When working on this project, follow these rules:
 - `docs/DESIGN.md` is the **as-built design** (timeless: architecture + rationale). Keep progress, dates, and status out of it. Sections 1–9 are the original build-with-Kiro design — do not rewrite them.
 - Track open / in-progress / deferred work in `docs/TASKS.md`; **delete** a task when it ships (git history is the record of what shipped, and when).
 - New work starts as a task in `docs/TASKS.md`, not as a new section here. When it ships, fold the *design* into the as-built section — in the **same commit**, so code, message, and docs agree.
+- When a change alters what `docs/diagrams/architecture.png` shows (a service, a namespace, a call between services, or an AWS resource and what feeds it), update the labels in `docs/diagrams/make.py`, redraw the PNG as `docs/architecture.md` says, and update its commit table, in the same commit.
 
 **Accepted trade-offs:**
 - Email uniqueness race condition on DynamoDB Global Tables (last-writer-wins)
