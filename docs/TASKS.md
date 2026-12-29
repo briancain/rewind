@@ -105,6 +105,15 @@ tracks work that isn't done yet.**
   of observed volume. The metric-based `cdn-5xx-error-rate` alarm is log-independent and still covers
   the edge in the meantime.
 
+- [ ] **A NAT gateway per AZ.** Each Region's private subnets share one NAT gateway in the first AZ
+  (`infra/modules/vpc`), so losing that AZ cuts SQS, STS, Secrets Manager, MediaConvert, Firehose,
+  CloudWatch and image pulls for the whole Region (DESIGN §10.1). The fix is a NAT gateway and a
+  private route table per AZ: two more NAT gateways and Elastic IPs per Region, about $73/month per
+  Region before data charges. Interface endpoints can't replace NAT here, since images also come from
+  ghcr.io and public registries, and about ten of them cost more (about $22/month each per Region over
+  3 AZs). Deferred: the other Region still serves, and the Phase 4 drills should show whether the
+  AZ-loss case is worth the cost.
+
 - [ ] **Automated, capped re-drive for stuck transcodes.** Build only *if* the stuck-`processing`
   alarm proves noisy. Additive on the existing detect+alarm sweep: SQS-send IRSA +
   `redrive_attempts`/`last_redrive_at` cap + re-enqueue, partitioned to the raw-owner region.
