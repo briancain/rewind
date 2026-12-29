@@ -232,6 +232,32 @@ resource "aws_s3_bucket_lifecycle_configuration" "raw" {
   }
 }
 
+# Deletes on the versioned videos bucket only add a delete marker, so the bytes of a deleted video
+# (and any overwritten object) stay as noncurrent versions. Expire them 7 days after they stop being
+# current, a short undo window, then clear the delete markers left with nothing behind them.
+# Lifecycle actions are not replicated: each Region's rule cleans its own copy, as delete-cleanup
+# deletes in each Region.
+resource "aws_s3_bucket_lifecycle_configuration" "videos" {
+  bucket = aws_s3_bucket.videos.id
+
+  rule {
+    id     = "expire-noncurrent-versions"
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = 7
+    }
+
+    expiration {
+      expired_object_delete_marker = true
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.videos]
+}
+
 resource "aws_s3_bucket_cors_configuration" "raw" {
   bucket = aws_s3_bucket.raw.id
 
