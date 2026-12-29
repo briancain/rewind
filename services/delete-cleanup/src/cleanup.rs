@@ -98,11 +98,7 @@ pub async fn cleanup_media(
     video_bucket: &str,
     raw_bucket: &str,
 ) -> Result<(), AppError> {
-    for prefix in [
-        format!("hls/{video_id}/"),
-        format!("mp4/{video_id}/"),
-        format!("thumbnails/{video_id}/"),
-    ] {
+    for prefix in video_prefixes(video_id) {
         delete_prefix(s3, video_bucket, &prefix).await?;
     }
     delete_prefix(s3, raw_bucket, &format!("raw/{video_id}/")).await?;
@@ -189,10 +185,21 @@ fn key_from(
     Some(key)
 }
 
+/// A video's prefixes in the videos bucket. CRR copies these between Regions; `raw/` is regional.
+pub fn video_prefixes(video_id: &str) -> [String; 3] {
+    [
+        format!("hls/{video_id}/"),
+        format!("mp4/{video_id}/"),
+        format!("thumbnails/{video_id}/"),
+    ]
+}
+
 /// Delete every object under `prefix` in `bucket`, paginating the listing. Each page holds at most
 /// 1000 keys, which is exactly the `DeleteObjects` limit, so one delete call per page. Deleting an
-/// empty prefix is a no-op.
-async fn delete_prefix(s3: &S3Client, bucket: &str, prefix: &str) -> Result<(), AppError> {
+/// empty prefix is a no-op. Returns how many objects were deleted; a key S3 refuses to delete (the
+/// response's per-key `Errors`) is an error, so a partial delete never reads as success.
+pub async fn delete_prefix(s3: &S3Client, bucket: &str, prefix: &str) -> Result<usize, AppError> {
+    let mut deleted = 0usize;
     let mut token: Option<String> = None;
     loop {
         let mut req = s3.list_objects_v2().bucket(bucket).prefix(prefix);
@@ -219,12 +226,22 @@ async fn delete_prefix(s3: &S3Client, bucket: &str, prefix: &str) -> Result<(), 
                 .set_objects(Some(objects))
                 .build()
                 .expect("delete payload is valid");
-            s3.delete_objects()
+            let out = s3
+                .delete_objects()
                 .bucket(bucket)
                 .delete(delete)
                 .send()
                 .await
                 .map_err(AppError::internal)?;
+            if let Some(e) = out.errors().first() {
+                return Err(AppError::Internal(format!(
+                    "s3 refused to delete {} of {count} objects under {bucket}/{prefix} (first: {} {})",
+                    out.errors().len(),
+                    e.key().unwrap_or("?"),
+                    e.code().unwrap_or("?"),
+                )));
+            }
+            deleted += count;
             tracing::info!(bucket, prefix, count, "deleted s3 objects");
         }
 
@@ -237,7 +254,7 @@ async fn delete_prefix(s3: &S3Client, bucket: &str, prefix: &str) -> Result<(), 
             break;
         }
     }
-    Ok(())
+    Ok(deleted)
 }
 
 #[cfg(test)]

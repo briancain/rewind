@@ -2,10 +2,11 @@
 #
 # A separate helm release off the shared rewind-service chart, running the DELETE-CLEANUP image as a
 # CronJob (`delete-cleanup reconcile`) — NOT a Deployment. Each tick scans the videos table for
-# `deleted` tombstones whose dependent data was never reclaimed (a failed videos-to-cleanup Pipe or a
-# partial cleanup — neither caught by the DLQ alarm) and emits the Rewind/Deletion
-# UnreclaimedDeletions metric, which the delete-cleanup-unreclaimed alarm watches.
-# DETECT + ALARM only — no re-cleanup (deferred), so the IRSA role is read-only.
+# `deleted` tombstones: it deletes late replicas under their hls/, mp4/ and thumbnails/ prefixes
+# (CRR copies that landed after this Region's worker ran) and invalidates them on the CDN, then emits
+# Rewind/Deletion UnreclaimedDeletions for tombstones that still hold rows or raw/ objects (a failed
+# videos-to-cleanup Pipe or a partial cleanup) and LateReplicasReclaimed. Rows and raw/ objects are
+# never deleted here, so the IRSA role can delete only under those three videos-bucket prefixes.
 #
 # Deployed by scripts/deploy.sh (image.repository/tag = the delete-cleanup ECR repo + tag,
 # serviceAccount.roleArn = service_role_arns["delete-cleanup-reconcile"], and env injected at deploy
@@ -13,7 +14,7 @@
 
 cronjob:
   enabled: true
-  schedule: "0 * * * *"   # hourly
+  schedule: "*/15 * * * *"   # every 15 min: a late replica lives at most ~threshold + 15 min
   args: ["reconcile"]
   concurrencyPolicy: Forbid
   restartPolicy: Never
@@ -27,6 +28,6 @@ resources:
     cpu: 500m
     memory: 256Mi
 
-# TABLE_PREFIX, AWS_DEFAULT_REGION, VIDEO_BUCKET, RAW_BUCKET, and DELETION_RECONCILE_THRESHOLD_MINS
-# are set at deploy time (scripts/deploy.sh) so they match the region's delete-cleanup deployment.
+# TABLE_PREFIX, AWS_DEFAULT_REGION, VIDEO_BUCKET, RAW_BUCKET, DELETION_RECONCILE_THRESHOLD_MINS and
+# CDN_DISTRIBUTION_ID are set at deploy time (scripts/deploy.sh) so they match the region's delete-cleanup deployment.
 env: []

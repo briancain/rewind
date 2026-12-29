@@ -586,6 +586,24 @@ locals {
           ]
         },
         {
+          # Delete late replicas: CRR copies of a deleted video that landed after this Region's worker
+          # ran. Only the three replicated prefixes; raw/ and the rows stay detect-only.
+          Effect = "Allow"
+          Action = ["s3:DeleteObject"]
+          Resource = [
+            "${var.s3_bucket_arns["videos"]}/hls/*",
+            "${var.s3_bucket_arns["videos"]}/mp4/*",
+            "${var.s3_bucket_arns["videos"]}/thumbnails/*",
+          ]
+        },
+        {
+          # Invalidate the deleted replicas on the CDN, as the worker does (distribution id is random
+          # and this stack can't read the cdn stack, so "*" as for the worker).
+          Effect   = "Allow"
+          Action   = ["cloudfront:CreateInvalidation"]
+          Resource = "*"
+        },
+        {
           Effect   = "Allow"
           Action   = ["cloudwatch:PutMetricData"]
           Resource = "*"

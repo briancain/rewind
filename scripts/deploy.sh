@@ -304,25 +304,32 @@ helm upgrade --install transcode-reconcile "$ROOT/helm/rewind-service" \
 
 # --- Delete-cleanup reconcile CronJob ---
 # Reuses the delete-cleanup image (built in the loop above) as a per-region CronJob (`delete-cleanup
-# reconcile`) that detects + alarms on `deleted` tombstones whose dependent data was never reclaimed
+# reconcile`) that deletes late replicas of deleted videos (CRR copies that landed after this Region's
+# worker ran) and detects + alarms on `deleted` tombstones whose dependent data was never reclaimed
 # (a failed videos-to-cleanup Pipe or a partial cleanup — neither caught by the cleanup DLQ alarm). A
 # separate release off the shared chart in CronJob mode (cronjob.enabled in
-# helm/values/delete-cleanup-reconcile.yaml), under its own read-only IRSA role. It probes the
-# dependent stores, so it needs the bucket names; no CLEANUP_QUEUE_URL (it never touches the queue).
-# No --wait: a CronJob has no pods to become ready. Tune cadence/threshold in the values file / below.
+# helm/values/delete-cleanup-reconcile.yaml), under its own IRSA role. It needs the bucket names and,
+# for the CDN invalidation after a late-replica delete, the distribution id; no CLEANUP_QUEUE_URL (it
+# never touches the queue). No --wait: a CronJob has no pods to become ready.
 echo "  → delete-cleanup-reconcile (CronJob)"
 CLEANUP_REPO=$(tf "['ecr_repository_urls']['value']['delete-cleanup']")
+RECONCILE_SETS=(
+  --set "env[0].name=TABLE_PREFIX,env[0].value=${TABLE_PREFIX}"
+  --set "env[1].name=AWS_DEFAULT_REGION,env[1].value=${REGION}"
+  --set "env[2].name=VIDEO_BUCKET,env[2].value=${BUCKET_VIDEOS}"
+  --set "env[3].name=RAW_BUCKET,env[3].value=${BUCKET_RAW}"
+  --set "env[4].name=DELETION_RECONCILE_THRESHOLD_MINS,env[4].value=30"
+)
+if [ -n "$CDN_DISTRIBUTION_ID" ]; then
+  RECONCILE_SETS+=(--set "env[5].name=CDN_DISTRIBUTION_ID,env[5].value=${CDN_DISTRIBUTION_ID}")
+fi
 helm upgrade --install delete-cleanup-reconcile "$ROOT/helm/rewind-service" \
   -f "$ROOT/helm/values/delete-cleanup-reconcile.yaml" \
   --namespace "$(ns delete-cleanup-reconcile)" \
   --set image.repository="$CLEANUP_REPO" \
   --set image.tag="$TAG" \
   --set serviceAccount.roleArn="$(role_arn delete-cleanup-reconcile)" \
-  --set "env[0].name=TABLE_PREFIX,env[0].value=${TABLE_PREFIX}" \
-  --set "env[1].name=AWS_DEFAULT_REGION,env[1].value=${REGION}" \
-  --set "env[2].name=VIDEO_BUCKET,env[2].value=${BUCKET_VIDEOS}" \
-  --set "env[3].name=RAW_BUCKET,env[3].value=${BUCKET_RAW}" \
-  --set "env[4].name=DELETION_RECONCILE_THRESHOLD_MINS,env[4].value=30"
+  "${RECONCILE_SETS[@]}"
 
 # --- Frontend ---
 echo "▶ Building and pushing frontend..."

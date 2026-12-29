@@ -8,10 +8,10 @@ async fn main() {
     shared::tracing_setup::init(&config.service_name);
 
     // One-off reconcile mode: `delete-cleanup reconcile`. Run as a per-region Kubernetes CronJob (NOT
-    // the long-running consumer) under a scoped read-only IRSA role — scans the videos Global Table
-    // for `deleted` tombstones whose dependent data was never reclaimed and emits the
-    // Rewind/Deletion UnreclaimedDeletions metric/alarm. Detect + alarm only (no re-cleanup). The
-    // cleanup-side analogue of `transcode reconcile`.
+    // the long-running consumer) under its own scoped IRSA role — scans the videos Global Table for
+    // `deleted` tombstones, deletes late replicas under their videos-bucket prefixes, and emits the
+    // Rewind/Deletion UnreclaimedDeletions and LateReplicasReclaimed metrics. The cleanup-side
+    // analogue of `transcode reconcile`.
     if std::env::args().nth(1).as_deref() == Some("reconcile") {
         run_reconcile(&config).await;
         return;
@@ -77,10 +77,10 @@ async fn main() {
 }
 
 /// One-off reconcile sweep entrypoint (`delete-cleanup reconcile`). Builds the DynamoDB + S3 +
-/// CloudWatch clients, resolves the region (for the metric dimension) and the grace threshold from
-/// env, runs a single sweep, then exits — non-zero on a scan failure so the Job is marked failed.
-/// Does NOT require `CLEANUP_QUEUE_URL` (it never touches the queue). Mirrors
-/// `transcode::main::run_reconcile`.
+/// CloudWatch clients (and CloudFront when `CDN_DISTRIBUTION_ID` is set), resolves the region (for
+/// the metric dimension) and the grace threshold from env, runs a single sweep, then exits, non-zero
+/// on a scan failure so the Job is marked failed. Does NOT require `CLEANUP_QUEUE_URL` (it never
+/// touches the queue). Mirrors `transcode::main::run_reconcile`.
 async fn run_reconcile(config: &ServiceConfig) {
     let aws_config = shared::aws::base_config().await;
     let region = aws_config
@@ -95,10 +95,18 @@ async fn run_reconcile(config: &ServiceConfig) {
     let video_bucket = std::env::var("VIDEO_BUCKET").unwrap_or_else(|_| "rewind-videos".into());
     let raw_bucket = std::env::var("RAW_BUCKET").unwrap_or_else(|_| "rewind-raw".into());
     let threshold = delete_cleanup::reconcile::threshold_from_env();
+    let cdn_distribution_id = std::env::var("CDN_DISTRIBUTION_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let cloudfront = cdn_distribution_id
+        .as_ref()
+        .map(|_| aws_sdk_cloudfront::Client::new(&aws_config));
+    let cdn = cloudfront.as_ref().zip(cdn_distribution_id.as_deref());
 
     tracing::info!(
         region = %region,
         threshold_mins = threshold.num_minutes(),
+        cdn_invalidation = cdn.is_some(),
         "starting delete-cleanup reconcile sweep"
     );
 
@@ -106,6 +114,7 @@ async fn run_reconcile(config: &ServiceConfig) {
         &db,
         &s3,
         Some(&cw),
+        cdn,
         &region,
         &video_bucket,
         &raw_bucket,
@@ -113,7 +122,7 @@ async fn run_reconcile(config: &ServiceConfig) {
     )
     .await
     {
-        Ok(orphans) => tracing::info!(orphans, "reconcile sweep complete"),
+        Ok(outcome) => tracing::info!(?outcome, "reconcile sweep complete"),
         Err(e) => {
             tracing::error!(error = %e, "reconcile sweep failed");
             std::process::exit(1);

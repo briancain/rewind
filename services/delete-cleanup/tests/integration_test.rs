@@ -571,3 +571,122 @@ async fn reconcile_sweep_detects_only_unreclaimed_tombstones() {
         "the cleaned tombstone has no dependent data left"
     );
 }
+
+/// Put objects under a video's videos-bucket prefixes only, as CRR leaves them in the peer Region.
+async fn put_late_replicas(state: &AppState, video_id: &str) {
+    for key in [
+        format!("hls/{video_id}/master.m3u8"),
+        format!("hls/{video_id}/seg_00001.ts"),
+        format!("mp4/{video_id}/video.mp4"),
+        format!("thumbnails/{video_id}/thumb.jpg"),
+    ] {
+        state
+            .s3
+            .put_object()
+            .bucket(&state.video_bucket)
+            .key(key)
+            .body(ByteStream::from_static(b"replica"))
+            .send()
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn reconcile_sweep_deletes_late_replicas_and_still_flags_real_leftovers() {
+    use chrono::{Duration, Utc};
+
+    let state = setup().await;
+    create_videos_table(&state.db).await;
+    let old = (Utc::now() - Duration::minutes(120)).to_rfc3339();
+
+    // Late replica: an old tombstone whose only leftovers are videos-bucket objects.
+    let late = Uuid::new_v4().to_string();
+    put_video_tombstone(&state, &late, &old).await;
+    put_late_replicas(&state, &late).await;
+
+    // Real leftover: an old tombstone that still has rows (and objects) -> repair can't fix it.
+    let stuck = Uuid::new_v4().to_string();
+    seed_video(&state, &stuck).await;
+    put_video_tombstone(&state, &stuck, &old).await;
+
+    // Fresh: a recent tombstone with replicas -> not a candidate yet, left alone.
+    let fresh = Uuid::new_v4().to_string();
+    put_video_tombstone(&state, &fresh, &Utc::now().to_rfc3339()).await;
+    put_late_replicas(&state, &fresh).await;
+
+    // Not a UUID: an old tombstone whose id can't be trusted in a prefix -> never deleted under.
+    let odd = format!("not-a-uuid-{}", Uuid::new_v4().simple());
+    put_video_tombstone(&state, &odd, &old).await;
+    put_late_replicas(&state, &odd).await;
+
+    let sweep = || {
+        delete_cleanup::reconcile::run_sweep(
+            &state.db,
+            &state.s3,
+            None,
+            None,
+            "local",
+            &state.video_bucket,
+            &state.raw_bucket,
+            Duration::minutes(30),
+        )
+    };
+    let outcome = sweep().await.unwrap();
+
+    for prefix in ["hls", "mp4", "thumbnails"] {
+        assert_eq!(
+            s3_count(&state.s3, &state.video_bucket, &format!("{prefix}/{late}/")).await,
+            0,
+            "late replicas under {prefix}/ are deleted"
+        );
+        assert!(
+            s3_count(
+                &state.s3,
+                &state.video_bucket,
+                &format!("{prefix}/{fresh}/")
+            )
+            .await
+                > 0,
+            "a tombstone younger than the threshold is left alone"
+        );
+        assert!(
+            s3_count(&state.s3, &state.video_bucket, &format!("{prefix}/{odd}/")).await > 0,
+            "a tombstone whose id isn't a UUID is never deleted under"
+        );
+    }
+    assert!(
+        count_rows(&state.db, "test_comments", None, &stuck).await > 0,
+        "rows are never deleted by the sweep"
+    );
+    assert!(
+        s3_count(&state.s3, &state.raw_bucket, &format!("raw/{stuck}/")).await > 0,
+        "raw/ objects are never deleted by the sweep"
+    );
+    assert!(!delete_cleanup::reconcile::has_remaining_dependents(
+        &state.db,
+        &state.s3,
+        &state.video_bucket,
+        &state.raw_bucket,
+        &late,
+    )
+    .await
+    .unwrap());
+    // The shared test table holds other suites' tombstones, so the counts are at least this run's:
+    // late and stuck had replicas; stuck (rows) and odd (objects it may not delete) stay unreclaimed.
+    assert!(outcome.late_replicas_reclaimed >= 2, "{outcome:?}");
+    assert!(outcome.unreclaimed >= 2, "{outcome:?}");
+
+    // A second sweep has nothing left to delete (the first repaired every late replica in the
+    // table), and the unreclaimed tombstones stay unreclaimed.
+    let again = sweep().await.unwrap();
+    assert_eq!(
+        again.late_replicas_reclaimed, 0,
+        "{again:?} after {outcome:?}"
+    );
+    // >= because a test running in parallel can add an unreclaimed tombstone between the sweeps.
+    assert!(
+        again.unreclaimed >= 2,
+        "stuck and odd stay unreclaimed: {again:?} after {outcome:?}"
+    );
+}

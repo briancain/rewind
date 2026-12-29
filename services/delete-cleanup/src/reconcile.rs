@@ -12,9 +12,15 @@
 //!
 //! This sweep (a per-region CronJob) closes that gap: it scans the `videos` **Global Table** for
 //! `deleted` tombstones old enough that cleanup should have finished, probes whether any dependent
-//! data still exists, and emits `Rewind/Deletion UnreclaimedDeletions` (+ an alarm). MVP scope is
-//! **detect + alarm only** — automated re-cleanup is deliberately deferred (mirrors the transcode
-//! reconciler's deferred re-drive).
+//! data still exists, and emits `Rewind/Deletion UnreclaimedDeletions` (+ an alarm).
+//!
+//! It repairs one case itself: **late replicas**. CRR copies a video's `hls/`, `mp4/` and
+//! `thumbnails/` objects to the peer Region within RTC's 15 minutes, so a video deleted soon after it
+//! publishes can have its copies land in the peer *after* that Region's worker ran, as current
+//! objects nothing would ever delete. The sweep deletes whatever sits under those prefixes for an
+//! old-enough tombstone, invalidates the paths on the CDN, and counts it in `LateReplicasReclaimed`.
+//! Rows and `raw/` objects stay detect-only: Global Tables and a regional bucket don't have the
+//! late-arrival problem, so a leftover there is a real cleanup failure.
 //!
 //! Unlike the transcode reconciler — whose "stuck" decision is a pure timestamp check on the scanned
 //! row alone — a `deleted` tombstone tells us **nothing** about whether cleanup ran: the worker never
@@ -24,6 +30,7 @@
 //! (`status = deleted` and old enough to not race in-flight cleanup) kept exhaustively unit-testable,
 //! and a read-only **probe** of the dependent stores for each candidate.
 
+use aws_sdk_cloudfront::Client as CfClient;
 use aws_sdk_cloudwatch::types::{Dimension, MetricDatum, StandardUnit};
 use aws_sdk_cloudwatch::Client as CwClient;
 use aws_sdk_dynamodb::types::AttributeValue;
@@ -56,6 +63,7 @@ pub fn threshold_from_env() -> Duration {
 /// CloudWatch namespace + metric for the unreclaimed-deletion signal the alarm watches.
 const METRIC_NAMESPACE: &str = "Rewind/Deletion";
 const ORPHAN_METRIC: &str = "UnreclaimedDeletions";
+const LATE_REPLICA_METRIC: &str = "LateReplicasReclaimed";
 
 /// A `deleted` tombstone old enough that cleanup should have finished — a candidate to probe for
 /// leftover dependent data. (Whether it is *actually* orphaned is decided by the I/O probe.)
@@ -210,14 +218,13 @@ async fn prefix_has_any(s3: &S3Client, bucket: &str, prefix: &str) -> Result<boo
     Ok(resp.key_count().unwrap_or(0) > 0)
 }
 
-/// Emit the `Rewind/Deletion UnreclaimedDeletions` count (dimensioned by `Region`) — emitted every
-/// run, including `0`, so the alarm has a fresh datapoint each tick and can clear once the orphans
-/// are reclaimed. Best-effort: a CloudWatch error is logged, never fatal (the sweep's job is
-/// detection; a failed emit is simply retried next tick). Mirrors
+/// Emit one `Rewind/Deletion` count (dimensioned by `Region`) — emitted every run, including `0`,
+/// so the alarms have a fresh datapoint each tick and clear on their own. Best-effort: a CloudWatch
+/// error is logged, never fatal (a failed emit is simply retried next tick). Mirrors
 /// `transcode::reconcile::emit_stuck_count`.
-pub async fn emit_orphan_count(client: &CwClient, region: &str, count: usize) {
+async fn emit_count(client: &CwClient, region: &str, metric: &str, count: usize) {
     let datum = MetricDatum::builder()
-        .metric_name(ORPHAN_METRIC)
+        .metric_name(metric)
         .dimensions(Dimension::builder().name("Region").value(region).build())
         .value(count as f64)
         .unit(StandardUnit::Count)
@@ -229,61 +236,155 @@ pub async fn emit_orphan_count(client: &CwClient, region: &str, count: usize) {
         .send()
         .await
     {
-        Ok(_) => tracing::info!(count, "emitted {METRIC_NAMESPACE}/{ORPHAN_METRIC} metric"),
-        Err(e) => tracing::error!(error = %e, "failed to emit UnreclaimedDeletions metric"),
+        Ok(_) => tracing::info!(count, "emitted {METRIC_NAMESPACE}/{metric} metric"),
+        Err(e) => tracing::error!(error = %e, metric, "failed to emit deletion metric"),
+    }
+}
+
+/// What one sweep found: tombstones still holding dependent data after the repair, and tombstones
+/// whose late replicas it deleted.
+#[derive(Debug, Default, PartialEq)]
+pub struct SweepOutcome {
+    pub unreclaimed: usize,
+    pub late_replicas_reclaimed: usize,
+}
+
+/// The CDN to invalidate after deleting late replicas: a client and the distribution id. `None`
+/// locally and before the `cdn` stack exists.
+pub type Cdn<'a> = Option<(&'a CfClient, &'a str)>;
+
+/// Only a real video id gets its prefixes deleted. Ids are UUIDs (catalog `create_video`); anything
+/// else (a tombstone with no `video_id`, an empty one) would make a prefix like `hls//`.
+pub fn is_video_id(video_id: &str) -> bool {
+    video_id.len() == 36
+        && video_id.chars().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// Delete whatever sits under the video's videos-bucket prefixes (a late replica) and, if anything
+/// was deleted, invalidate those paths on the CDN, since the worker's invalidation ran before the
+/// copies arrived. Returns how many objects were deleted.
+pub async fn reclaim_late_replicas(
+    s3: &S3Client,
+    cdn: Cdn<'_>,
+    video_bucket: &str,
+    video_id: &str,
+) -> Result<usize, AppError> {
+    let mut deleted = 0;
+    for prefix in crate::cleanup::video_prefixes(video_id) {
+        deleted += crate::cleanup::delete_prefix(s3, video_bucket, &prefix).await?;
+    }
+    if deleted > 0 {
+        if let Some((cf, distribution_id)) = cdn {
+            invalidate_with_retry(cf, distribution_id, video_id).await?;
+        }
+    }
+    Ok(deleted)
+}
+
+/// The objects are already gone, so a later sweep finds nothing to delete and would never invalidate
+/// again: retry here (3 attempts, 1 s then 2 s apart). If all fail the caller counts the tombstone as
+/// unreclaimed, which trips the unreclaimed alarm for that tick so someone can invalidate by hand.
+async fn invalidate_with_retry(
+    cf: &CfClient,
+    distribution_id: &str,
+    video_id: &str,
+) -> Result<(), AppError> {
+    const ATTEMPTS: u64 = 3;
+    let mut attempt = 1;
+    loop {
+        match crate::cdn::invalidate_video(cf, distribution_id, video_id).await {
+            Ok(()) => return Ok(()),
+            Err(e) if attempt < ATTEMPTS => {
+                tracing::warn!(video_id, attempt, error = %e, "CDN invalidation failed; retrying");
+                tokio::time::sleep(std::time::Duration::from_secs(attempt)).await;
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
     }
 }
 
 /// Run one reconcile sweep: scan the `videos` (Global) table, filter to old-enough `deleted`
-/// tombstones, probe each for leftover dependent data, log every orphan, and emit the count.
-/// **Detect + alarm only** — no row is mutated and no cleanup is re-issued (automated re-cleanup is
-/// deferred). When `cw` is `None` (e.g. the integration test) the metric emit is skipped. Returns the
-/// number of orphaned tombstones found.
+/// tombstones, delete any late replicas under each one's videos-bucket prefixes, then probe every
+/// store for what is left, log each tombstone still holding data, and emit both counts. An error on
+/// one tombstone is logged and counts it as unreclaimed, so the sweep always finishes and emits.
+/// When `cw` is `None` (e.g. the integration test) the metric emit is skipped. Errs only if the scan
+/// itself fails.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_sweep(
     db: &DynamoClient,
     s3: &S3Client,
     cw: Option<&CwClient>,
+    cdn: Cdn<'_>,
     region: &str,
     video_bucket: &str,
     raw_bucket: &str,
     threshold: Duration,
-) -> Result<usize, AppError> {
+) -> Result<SweepOutcome, AppError> {
     let items = shared::dynamo::scan_all(db, &table("videos"))
         .await
         .map_err(AppError::internal)?;
     let candidates = find_candidates(&items, Utc::now(), threshold);
 
-    let mut orphans = 0usize;
+    let mut outcome = SweepOutcome::default();
     for c in &candidates {
-        if has_remaining_dependents(db, s3, video_bucket, raw_bucket, &c.video_id).await? {
-            orphans += 1;
-            tracing::warn!(
-                video_id = %c.video_id,
-                deleted_at = ?c.deleted_at,
-                "unreclaimed deletion detected (deleted tombstone still has dependent data)"
-            );
+        if is_video_id(&c.video_id) {
+            match reclaim_late_replicas(s3, cdn, video_bucket, &c.video_id).await {
+                Ok(0) => {}
+                Ok(objects) => {
+                    outcome.late_replicas_reclaimed += 1;
+                    tracing::warn!(
+                        video_id = %c.video_id,
+                        objects,
+                        "deleted late replicas of a deleted video"
+                    );
+                }
+                Err(e) => {
+                    outcome.unreclaimed += 1;
+                    tracing::error!(video_id = %c.video_id, error = %e, "late replica repair failed");
+                    continue;
+                }
+            }
+        }
+        match has_remaining_dependents(db, s3, video_bucket, raw_bucket, &c.video_id).await {
+            Ok(false) => {}
+            Ok(true) => {
+                outcome.unreclaimed += 1;
+                tracing::warn!(
+                    video_id = %c.video_id,
+                    deleted_at = ?c.deleted_at,
+                    "unreclaimed deletion detected (deleted tombstone still has dependent data)"
+                );
+            }
+            Err(e) => {
+                outcome.unreclaimed += 1;
+                tracing::error!(video_id = %c.video_id, error = %e, "dependent data probe failed");
+            }
         }
     }
 
-    if orphans == 0 {
-        tracing::info!(
-            scanned = items.len(),
-            candidates = candidates.len(),
-            "reconcile sweep: no unreclaimed deletions"
-        );
-    } else {
-        tracing::warn!(
-            scanned = items.len(),
-            candidates = candidates.len(),
-            orphans,
-            "reconcile sweep: unreclaimed deletions detected — see CloudWatch alarm"
-        );
-    }
+    tracing::info!(
+        scanned = items.len(),
+        candidates = candidates.len(),
+        unreclaimed = outcome.unreclaimed,
+        late_replicas_reclaimed = outcome.late_replicas_reclaimed,
+        "reconcile sweep done"
+    );
 
     if let Some(cw) = cw {
-        emit_orphan_count(cw, region, orphans).await;
+        emit_count(cw, region, ORPHAN_METRIC, outcome.unreclaimed).await;
+        emit_count(
+            cw,
+            region,
+            LATE_REPLICA_METRIC,
+            outcome.late_replicas_reclaimed,
+        )
+        .await;
     }
-    Ok(orphans)
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -467,5 +568,15 @@ mod tests {
     #[test]
     fn find_candidates_empty_input_is_empty() {
         assert!(find_candidates(&[], now(), threshold()).is_empty());
+    }
+
+    #[test]
+    fn only_uuids_count_as_video_ids() {
+        assert!(is_video_id("cebb0a33-be10-41c6-aecf-13c9ea6fe39b"));
+        assert!(!is_video_id("<unknown>"));
+        assert!(!is_video_id(""));
+        assert!(!is_video_id("cebb0a33-be10-41c6-aecf-13c9ea6fe39"));
+        assert!(!is_video_id("cebb0a33/be10-41c6-aecf-13c9ea6fe39b"));
+        assert!(!is_video_id("cebb0a33-be10-41c6-aecf-13c9ea6fe3zb"));
     }
 }

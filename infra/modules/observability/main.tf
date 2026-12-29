@@ -1578,17 +1578,44 @@ resource "aws_cloudwatch_metric_alarm" "transcode_stuck" {
 # dependent data still exists, and emits Rewind/Deletion UnreclaimedDeletions (count of orphaned
 # tombstones, dimensioned by Region), so any value >= 1 means at least one delete was never fully
 # reclaimed. Emitted every run (incl. 0) so the alarm clears once reclaimed; treat_missing_data
-# notBreaching covers the gap between CronJob ticks. Mirrors the stuck-transcode alarm above.
+# notBreaching covers the gap between CronJob ticks (every 15 min). Mirrors the stuck-transcode alarm
+# above. The sweep first deletes late replicas (see below), so this counts only what it can't repair.
 resource "aws_cloudwatch_metric_alarm" "delete_cleanup_unreclaimed" {
   alarm_name          = "${var.name}-delete-cleanup-unreclaimed"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
   metric_name         = "UnreclaimedDeletions"
   namespace           = "Rewind/Deletion"
-  period              = 3600
+  period              = 900
   statistic           = "Maximum"
   threshold           = 0
   alarm_description   = "A deleted video's dependent data was never reclaimed (failed cleanup Pipe or partial cleanup)"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    Region = var.region
+  }
+
+  tags = var.tags
+}
+
+# The same sweep deletes late replicas: CRR copies of a deleted video's hls/, mp4/ and thumbnails/
+# objects that reached this Region after its worker ran (a delete within RTC's 15 minutes of publish).
+# That is normal but rare. A run of them is not: if this Region's Pipe or worker silently stops, every
+# delete leaves only these objects here (the rows are Global Tables, cleaned by the other Region, and
+# raw/ lives where the upload landed), and the repair would hide it. So 3 or more in 24 hours is a
+# ticket. The one-day period is a fixed window, so a run split across two windows can stay under 3.
+resource "aws_cloudwatch_metric_alarm" "delete_cleanup_late_replicas" {
+  alarm_name          = "${var.name}-delete-cleanup-late-replicas"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  metric_name         = "LateReplicasReclaimed"
+  namespace           = "Rewind/Deletion"
+  period              = 86400
+  statistic           = "Sum"
+  threshold           = 3
+  alarm_description   = "3+ deleted videos left late replicas in this Region in a day: check this Region's videos-to-cleanup Pipe and delete-cleanup worker"
   alarm_actions       = [aws_sns_topic.alerts.arn]
   treat_missing_data  = "notBreaching"
 
