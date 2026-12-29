@@ -153,8 +153,11 @@ locals {
       Version = "2012-10-17"
       Statement = [
         {
+          # PutObject covers CreateMultipartUpload, UploadPart and CompleteMultipartUpload. /complete
+          # calls ListParts, which S3 allows by default only to the upload's initiator, a single role
+          # session; a /complete on the other pod or after a credential refresh can be another session.
           Effect   = "Allow"
-          Action   = ["s3:PutObject", "s3:CreateMultipartUpload", "s3:CompleteMultipartUpload", "s3:AbortMultipartUpload", "s3:UploadPart"]
+          Action   = ["s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"]
           Resource = "${var.s3_bucket_arns["raw"]}/*"
         },
         {

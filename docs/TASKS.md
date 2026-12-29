@@ -74,6 +74,10 @@ tracks work that isn't done yet.**
   both regions (above).*
 - [ ] **CI/CD pipeline.** Automate build → test → push → deploy on git push. Today deploys run from a
   laptop via `deploy.sh` (CI runs on every push, but there's no automated CD).
+- [ ] **Upload requests arrive twice.** In the July and August upload logs every `/uploads/initiate`
+  and `/uploads/complete` shows up as a pair about 0.3 s apart on the two pods, and a second
+  `/complete` after the first one finished returned 500 (now a 4xx). Find whether the browser, the
+  frontend proxy or a retry sends the copy, and make the client send each call once.
 - [ ] **Seed more fair-use content.** Find 4–5 more free / fair-use / public-domain videos from the
   internet and upload them so the live platform feels more fully featured (better feed, search, and
   surf experience). Verify licensing (CC0 / CC-BY / public domain) and attribute where required.
@@ -100,6 +104,8 @@ tracks work that isn't done yet.**
   presigned progressive MP4.
 - [ ] **Heavier upload→transcode→play→delete lifecycle canary.** Exercises a real MediaConvert run
   end-to-end; slower + less frequent than the current `deep` tier (which seeds a published video).
+  Nothing scheduled completes a real upload today: `deep` initiates one and lets the raw bucket abort
+  it, so a broken `/uploads/complete` (an IAM grant, ListParts) is caught only by a person uploading.
 - [ ] **Per-service cascade-cleanup fan-out.** Decompose the single `delete-cleanup` worker into
   per-service consumers (EventBridge bus → per-service FIFO queues + scoped IRSA). Only when real
   teams/scale justify it — multi-region does **not** require it.
