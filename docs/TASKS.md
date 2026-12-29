@@ -81,6 +81,9 @@ tracks work that isn't done yet.**
 - [ ] **Deletion protection on the us-east-2 table replicas.** The home-region tables have it, but
   the `replica` block in AWS provider 5.x has no `deletion_protection_enabled`, so a replica can still
   be deleted. Move `infra/data` to provider 6.x (which adds it) and set it on every replica.
+- [ ] **Page the comments list.** `GET /videos/{id}/comments` returns every comment in one Query
+  (up to DynamoDB's 1 MB page) and sorts them in social. Paging newest first needs a GSI on
+  `video_id` + `created_at`; every comment already has `created_at`, so the index backfills itself.
 - [ ] **Seed more fair-use content.** Find 4–5 more free / fair-use / public-domain videos from the
   internet and upload them so the live platform feels more fully featured (better feed, search, and
   surf experience). Verify licensing (CC0 / CC-BY / public domain) and attribute where required.

@@ -517,6 +517,46 @@ async fn comments_and_view_count() {
 }
 
 #[tokio::test]
+async fn comments_list_newest_first() {
+    let (app, token) = setup().await;
+    let video = format!("vid-order-{}", uuid::Uuid::new_v4().simple());
+    let uri = format!("/videos/{video}/comments");
+
+    for text in ["first", "second", "third"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header("authorization", format!("Bearer {}", token))
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "text": text }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        // Keep the three created_at values distinct.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    let resp = app
+        .clone()
+        .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let body = body_json(resp).await;
+    let texts: Vec<&str> = body["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, vec!["third", "second", "first"]);
+}
+
+#[tokio::test]
 async fn like_requires_auth() {
     let (app, _) = setup().await;
 

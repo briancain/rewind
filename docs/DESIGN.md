@@ -296,6 +296,9 @@ ladder (360p/720p/1080p/4K segments) and DRM support when volume or viewer exper
 > `video_stats`, `comment_reactions` (PK `video_id`, SK `{comment_id}#{user_id}`), `view_history`
 > (PK `user_id`, GSI `video-id-index`), `invite_codes`, `transcode_jobs`. See §10.6 for the
 > cascade-delete schema choices.
+> `comments` is PK `video_id` + SK `comment_id` (a random UUID), not `created_at#comment_id`, so
+> social sorts a video's comments newest first by `created_at` after the Query. The list isn't
+> paginated; paging would need a `video_id` + `created_at` GSI (TASKS.md).
 
 **MVP access patterns:**
 

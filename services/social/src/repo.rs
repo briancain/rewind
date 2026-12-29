@@ -92,18 +92,29 @@ pub async fn list_comments(db: &Client, video_id: &str) -> Result<Vec<Comment>, 
         .table_name(shared::tables::table("comments"))
         .key_condition_expression("video_id = :v")
         .expression_attribute_values(":v", AttributeValue::S(video_id.into()))
-        .scan_index_forward(false)
         .send()
         .await
         .map_err(AppError::internal)?;
 
-    let comments = resp
+    let mut comments: Vec<Comment> = resp
         .items
         .unwrap_or_default()
         .into_iter()
         .filter_map(parse_comment)
         .collect();
+    sort_newest_first(&mut comments);
     Ok(comments)
+}
+
+// The table's sort key is a random comment_id, so the Query comes back in no useful order; sort by
+// created_at (newest first, comment_id breaking ties). A created_at that doesn't parse sorts last.
+fn sort_newest_first(comments: &mut [Comment]) {
+    let time = |c: &Comment| chrono::DateTime::parse_from_rfc3339(&c.created_at).ok();
+    comments.sort_by(|a, b| {
+        time(b)
+            .cmp(&time(a))
+            .then_with(|| b.comment_id.cmp(&a.comment_id))
+    });
 }
 
 pub async fn increment_views(db: &Client, video_id: &str) -> Result<(), AppError> {
@@ -423,5 +434,30 @@ mod tests {
             .map(|s| (s.video_id.as_str(), s.views, s.likes))
             .collect();
         assert_eq!(got, vec![("b", 9, 2), ("none", 0, 0), ("a", 5, 1)]);
+    }
+
+    fn comment(id: &str, created_at: &str) -> Comment {
+        Comment {
+            comment_id: id.into(),
+            video_id: "v".into(),
+            user_id: "u".into(),
+            text: "t".into(),
+            created_at: created_at.into(),
+            likes: 0,
+        }
+    }
+
+    #[test]
+    fn comments_sort_newest_first_whatever_their_ids() {
+        let mut comments = vec![
+            comment("ffff", "2026-01-01T10:00:00+00:00"),
+            comment("0000", "2026-01-03T10:00:00+00:00"),
+            comment("bad", "not a time"),
+            comment("aaaa", "2026-01-02T09:00:00-02:00"),
+            comment("1111", "2026-01-03T10:00:00+00:00"),
+        ];
+        sort_newest_first(&mut comments);
+        let ids: Vec<&str> = comments.iter().map(|c| c.comment_id.as_str()).collect();
+        assert_eq!(ids, vec!["1111", "0000", "aaaa", "ffff", "bad"]);
     }
 }
