@@ -566,6 +566,67 @@ async fn login_wrong_password_fails() {
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn racing_registrations_get_one_account_per_invite_code() {
+    let app = setup().await;
+    let invite = format!("TEST-{}", uuid::Uuid::new_v4());
+    seed_invite_code(&invite).await;
+    let run = uuid::Uuid::new_v4().simple().to_string();
+
+    let mut racers = tokio::task::JoinSet::new();
+    for i in 0..8 {
+        let app = app.clone();
+        let body = json!({
+            "email": format!("race-{run}-{i}@example.com"),
+            "password": "pass1234",
+            "display_name": format!("Racer {i}"),
+            "invite_code": invite,
+        });
+        racers.spawn(async move {
+            app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/register")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        });
+    }
+    let statuses: Vec<StatusCode> = racers.join_all().await;
+
+    let created = statuses
+        .iter()
+        .filter(|s| **s == StatusCode::CREATED)
+        .count();
+    assert_eq!(created, 1, "exactly one registration wins: {statuses:?}");
+    assert!(
+        statuses.iter().all(|s| matches!(
+            *s,
+            StatusCode::CREATED | StatusCode::BAD_REQUEST | StatusCode::CONFLICT
+        )),
+        "losers get a 4xx: {statuses:?}"
+    );
+
+    let config = shared::config::ServiceConfig::from_env("identity");
+    let db = shared::dynamo::create_client(&config).await;
+    let users = db
+        .scan()
+        .table_name("test_users")
+        .filter_expression("begins_with(email, :p)")
+        .expression_attribute_values(
+            ":p",
+            aws_sdk_dynamodb::types::AttributeValue::S(format!("race-{run}-")),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(users.count(), 1, "only the winner has a user row");
+}
+
 #[tokio::test]
 async fn invite_code_not_consumed_on_duplicate_email() {
     let app = setup().await;

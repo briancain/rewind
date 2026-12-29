@@ -1,4 +1,9 @@
-use aws_sdk_dynamodb::{types::AttributeValue, Client};
+use aws_sdk_dynamodb::{
+    error::SdkError,
+    operation::transact_write_items::TransactWriteItemsError,
+    types::{AttributeValue, Put, TransactWriteItem, Update},
+    Client,
+};
 use shared::error::AppError;
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -13,7 +18,7 @@ pub async fn validate_invite_code(db: &Client, code: &str) -> Result<(), AppErro
 
     let item = shared::dynamo::get_item(db, &shared::tables::table("invite_codes"), key)
         .await?
-        .ok_or_else(|| AppError::BadRequest("invalid or already used invite code".to_string()))?;
+        .ok_or_else(|| AppError::BadRequest(INVITE_REJECTED.to_string()))?;
 
     let used = item
         .get("used")
@@ -22,34 +27,9 @@ pub async fn validate_invite_code(db: &Client, code: &str) -> Result<(), AppErro
         .unwrap_or(true);
 
     if used {
-        return Err(AppError::BadRequest(
-            "invalid or already used invite code".to_string(),
-        ));
+        return Err(AppError::BadRequest(INVITE_REJECTED.to_string()));
     }
     Ok(())
-}
-
-pub async fn consume_invite_code(db: &Client, code: &str) -> Result<(), AppError> {
-    let result = db
-        .update_item()
-        .table_name(shared::tables::table("invite_codes"))
-        .key("code", AttributeValue::S(code.to_string()))
-        .update_expression("SET used = :t, used_at = :now")
-        .condition_expression("attribute_exists(code) AND used = :f")
-        .expression_attribute_values(":t", AttributeValue::Bool(true))
-        .expression_attribute_values(":f", AttributeValue::Bool(false))
-        .expression_attribute_values(":now", AttributeValue::S(chrono::Utc::now().to_rfc3339()))
-        .send()
-        .await;
-
-    // A failed conditional update means the code was already used or never existed — a client
-    // error, not a server error.
-    match result {
-        Ok(_) => Ok(()),
-        Err(_) => Err(AppError::BadRequest(
-            "invalid or already used invite code".to_string(),
-        )),
-    }
 }
 
 // --- Users ---
@@ -70,31 +50,129 @@ pub async fn find_user_by_email(
     Ok(results.into_iter().next())
 }
 
-pub async fn create_user(
+const INVITE_REJECTED: &str = "invalid or already used invite code";
+
+/// Create the user and use up the invite code in one transaction, so two registrations racing for a
+/// code can't both get an account: the invite update is conditional on the code being unused, and
+/// if it fails the user row isn't written either. A conflict with a transaction still in flight is
+/// retried, since it doesn't say whether the other one committed.
+pub async fn create_user_with_invite(
     db: &Client,
     email: &str,
     display_name: &str,
     password_hash: &str,
+    invite_code: &str,
 ) -> Result<String, AppError> {
+    const ATTEMPTS: u32 = 3;
     let user_id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
+    let items = registration_items(
+        &user_id,
+        email,
+        display_name,
+        password_hash,
+        invite_code,
+        &now,
+    )?;
 
-    let mut item = HashMap::new();
-    item.insert("user_id".to_string(), AttributeValue::S(user_id.clone()));
-    item.insert("email".to_string(), AttributeValue::S(email.to_string()));
-    item.insert(
-        "display_name".to_string(),
-        AttributeValue::S(display_name.to_string()),
-    );
-    item.insert(
-        "password_hash".to_string(),
-        AttributeValue::S(password_hash.to_string()),
-    );
-    item.insert("email_verified".to_string(), AttributeValue::Bool(false));
-    item.insert("created_at".to_string(), AttributeValue::S(now));
+    for attempt in 1..=ATTEMPTS {
+        let result = db
+            .transact_write_items()
+            .set_transact_items(Some(items.clone()))
+            .send()
+            .await;
+        let err = match result {
+            Ok(_) => return Ok(user_id),
+            Err(e) => e,
+        };
+        let codes = cancellation_codes(&err);
+        match registration_outcome(codes.as_deref()) {
+            Outcome::InviteRejected => {
+                return Err(AppError::BadRequest(INVITE_REJECTED.to_string()))
+            }
+            Outcome::Conflict if attempt < ATTEMPTS => {
+                tokio::time::sleep(std::time::Duration::from_millis(50 * u64::from(attempt))).await;
+            }
+            Outcome::Conflict => {
+                return Err(AppError::Conflict(
+                    "invite code is being used by another registration; try again".to_string(),
+                ))
+            }
+            Outcome::Other => return Err(AppError::internal(err)),
+        }
+    }
+    unreachable!("the loop returns on its last attempt")
+}
 
-    shared::dynamo::put_item(db, &shared::tables::table("users"), item).await?;
-    Ok(user_id)
+fn registration_items(
+    user_id: &str,
+    email: &str,
+    display_name: &str,
+    password_hash: &str,
+    invite_code: &str,
+    now: &str,
+) -> Result<Vec<TransactWriteItem>, AppError> {
+    let s = |v: &str| AttributeValue::S(v.to_string());
+    let user = HashMap::from([
+        ("user_id".to_string(), s(user_id)),
+        ("email".to_string(), s(email)),
+        ("display_name".to_string(), s(display_name)),
+        ("password_hash".to_string(), s(password_hash)),
+        ("email_verified".to_string(), AttributeValue::Bool(false)),
+        ("created_at".to_string(), s(now)),
+    ]);
+    let put_user = Put::builder()
+        .table_name(shared::tables::table("users"))
+        .set_item(Some(user))
+        .build()
+        .map_err(AppError::internal)?;
+    let use_invite = Update::builder()
+        .table_name(shared::tables::table("invite_codes"))
+        .key("code", s(invite_code))
+        .update_expression("SET used = :t, used_at = :now, used_by = :user")
+        .condition_expression("attribute_exists(code) AND used = :f")
+        .expression_attribute_values(":t", AttributeValue::Bool(true))
+        .expression_attribute_values(":f", AttributeValue::Bool(false))
+        .expression_attribute_values(":now", s(now))
+        .expression_attribute_values(":user", s(user_id))
+        .build()
+        .map_err(AppError::internal)?;
+    // Order matters: registration_outcome reads the invite's reason at index 1.
+    Ok(vec![
+        TransactWriteItem::builder().put(put_user).build(),
+        TransactWriteItem::builder().update(use_invite).build(),
+    ])
+}
+
+/// The per-item cancellation codes of a cancelled transaction, or None for any other error.
+fn cancellation_codes(err: &SdkError<TransactWriteItemsError>) -> Option<Vec<String>> {
+    match err.as_service_error()? {
+        TransactWriteItemsError::TransactionCanceledException(e) => Some(
+            e.cancellation_reasons()
+                .iter()
+                .map(|r| r.code().unwrap_or("None").to_string())
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    InviteRejected,
+    Conflict,
+    Other,
+}
+
+fn registration_outcome(codes: Option<&[String]>) -> Outcome {
+    let Some(codes) = codes else {
+        return Outcome::Other;
+    };
+    match codes.get(1).map(String::as_str) {
+        Some("ConditionalCheckFailed") => Outcome::InviteRejected,
+        _ if codes.iter().any(|c| c == "TransactionConflict") => Outcome::Conflict,
+        _ => Outcome::Other,
+    }
 }
 
 pub async fn get_user_by_id(db: &Client, user_id: &str) -> Result<UserProfile, AppError> {
@@ -367,4 +445,34 @@ fn parse_public_user(item: &HashMap<String, AttributeValue>) -> Option<PublicUse
             .cloned()
             .unwrap_or_default(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn codes(c: &[&str]) -> Vec<String> {
+        c.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_used_or_missing_invite_is_a_client_error() {
+        let c = codes(&["None", "ConditionalCheckFailed"]);
+        assert_eq!(registration_outcome(Some(&c)), Outcome::InviteRejected);
+    }
+
+    #[test]
+    fn a_conflict_on_either_item_is_retried() {
+        let c = codes(&["None", "TransactionConflict"]);
+        assert_eq!(registration_outcome(Some(&c)), Outcome::Conflict);
+        let c = codes(&["TransactionConflict", "None"]);
+        assert_eq!(registration_outcome(Some(&c)), Outcome::Conflict);
+    }
+
+    #[test]
+    fn anything_else_is_a_server_error() {
+        assert_eq!(registration_outcome(None), Outcome::Other);
+        let c = codes(&["ThrottlingError", "None"]);
+        assert_eq!(registration_outcome(Some(&c)), Outcome::Other);
+    }
 }

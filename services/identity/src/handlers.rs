@@ -19,6 +19,7 @@ pub async fn register(
 ) -> Result<(StatusCode, Json<AuthResponse>), AppError> {
     validate::register(&req)?;
 
+    // An early, friendly check; create_user_with_invite is what makes the code single-use.
     repo::validate_invite_code(&state.db, &req.invite_code).await?;
 
     if repo::find_user_by_email(&state.db, &req.email)
@@ -30,10 +31,14 @@ pub async fn register(
 
     let password_hash = password::hash_password(&req.password).map_err(AppError::internal)?;
 
-    let user_id =
-        repo::create_user(&state.db, &req.email, &req.display_name, &password_hash).await?;
-
-    repo::consume_invite_code(&state.db, &req.invite_code).await?;
+    let user_id = repo::create_user_with_invite(
+        &state.db,
+        &req.email,
+        &req.display_name,
+        &password_hash,
+        &req.invite_code,
+    )
+    .await?;
 
     let verify_token = repo::create_verification_token(&state.db, &user_id).await?;
 

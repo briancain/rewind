@@ -84,6 +84,10 @@ tracks work that isn't done yet.**
 - [ ] **Page the comments list.** `GET /videos/{id}/comments` returns every comment in one Query
   (up to DynamoDB's 1 MB page) and sorts them in social. Paging newest first needs a GSI on
   `video_id` + `created_at`; every comment already has `created_at`, so the index backfills itself.
+- [ ] **Make email uniqueness atomic.** `/register` checks the `email-index` GSI and then writes, so
+  two registrations of one email with two invite codes at about the same time both succeed, even in
+  one Region (DESIGN §10.5). Add an email lock item (PK = normalized email) to the registration
+  transaction, conditional on not existing.
 - [ ] **Seed more fair-use content.** Find 4–5 more free / fair-use / public-domain videos from the
   internet and upload them so the live platform feels more fully featured (better feed, search, and
   surf experience). Verify licensing (CC0 / CC-BY / public domain) and attribute where required.

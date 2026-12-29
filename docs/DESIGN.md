@@ -47,7 +47,7 @@ When working on this project, follow these rules:
 - When a change alters what `docs/diagrams/architecture.png` shows (a service, a namespace, a call between services, or an AWS resource and what feeds it), update the labels in `docs/diagrams/make.py`, redraw the PNG as `docs/architecture.md` says, and update its commit table, in the same commit.
 
 **Accepted trade-offs:**
-- Email uniqueness race condition on DynamoDB Global Tables (last-writer-wins)
+- Email uniqueness can race: the check is a GSI read, not a conditional write, so in one Region as well as across Global Table replicas (§10.5)
 - No deep health checks (shallow liveness only)
 - No service mesh until inter-service HTTP calls are needed
 
@@ -491,7 +491,7 @@ OpenSearch is kept in sync per region off the `videos` DynamoDB stream, with no 
 
 #### 10.5 Account & auth additions
 
-`POST /change-password` (authenticated; verifies the current password, enforces length, and invalidates the user's *other* sessions via a `user_id` GSI on `sessions`); `/logout` deletes the server session row; a `hash-password` CLI + `scripts/admin-reset-password.sh` provide break-glass reset. Email verification + forgot-password were intentionally dropped (SES sandbox + invite-only demo — the invite code is the real gate). The sessions table TTL is keyed on the `ttl` attribute.
+`POST /change-password` (authenticated; verifies the current password, enforces length, and invalidates the user's *other* sessions via a `user_id` GSI on `sessions`); `/logout` deletes the server session row; a `hash-password` CLI + `scripts/admin-reset-password.sh` provide break-glass reset. Email verification + forgot-password were intentionally dropped (SES sandbox + invite-only demo — the invite code is the real gate). The sessions table TTL is keyed on the `ttl` attribute. Registration writes the user row and uses up the invite code (`used`, `used_at`, `used_by`) in **one DynamoDB transaction**, the invite update conditional on the code being unused, so two registrations racing for one code get one account between them; the other gets a 400 (or a 409 if the race outlasts three retries of a `TransactionConflict`). A transaction is Region-local, so the same code used in both Regions within the replication window can still make two accounts. Email uniqueness is weaker: it is checked by a read of the `email-index` GSI before the transaction, so the same email registered twice at about the same time, with two invite codes, can make two accounts even in one Region (§10.9).
 
 #### 10.6 Cascade deletion of a video's dependent data
 
@@ -527,7 +527,7 @@ It emits `Rewind/Canary` metrics (per-step + overall `CanarySuccess`); alarms co
 
 #### 10.9 Accepted trade-offs (active/active)
 
-Eventually consistent across regions; email-uniqueness can race (LWW — conditional writes are region-local); a login may not be visible in the other region for ~1–2s (a request routed there in that window can get a spurious 401); metadata edits are last-writer-wins. All acceptable for a video platform. (Plus the §3 raw-bucket lifecycle gap: raw is deleted 30 days from upload, not from successful transcode.)
+Eventually consistent across regions; email-uniqueness can race (it is a GSI read before the write, so within one Region too, and conditional writes are region-local; §10.5); a login may not be visible in the other region for ~1–2s (a request routed there in that window can get a spurious 401); metadata edits are last-writer-wins. All acceptable for a video platform. (Plus the §3 raw-bucket lifecycle gap: raw is deleted 30 days from upload, not from successful transcode.)
 
 #### 10.10 Cross-cutting decisions
 
