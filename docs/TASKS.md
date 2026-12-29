@@ -78,6 +78,9 @@ tracks work that isn't done yet.**
   and `/uploads/complete` shows up as a pair about 0.3 s apart on the two pods, and a second
   `/complete` after the first one finished returned 500 (now a 4xx). Find whether the browser, the
   frontend proxy or a retry sends the copy, and make the client send each call once.
+- [ ] **Deletion protection on the us-east-2 table replicas.** The home-region tables have it, but
+  the `replica` block in AWS provider 5.x has no `deletion_protection_enabled`, so a replica can still
+  be deleted. Move `infra/data` to provider 6.x (which adds it) and set it on every replica.
 - [ ] **Seed more fair-use content.** Find 4–5 more free / fair-use / public-domain videos from the
   internet and upload them so the live platform feels more fully featured (better feed, search, and
   surf experience). Verify licensing (CC0 / CC-BY / public domain) and attribute where required.

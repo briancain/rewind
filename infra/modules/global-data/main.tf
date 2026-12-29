@@ -7,6 +7,11 @@
 # Every table has a stream enabled (NEW_AND_OLD_IMAGES): the `videos` stream already feeds the
 # search + cascade-cleanup pipelines, and Global Tables requires streams on every replicated table.
 # Enabling streams now (single-region) is non-destructive and a prerequisite for the replica blocks.
+#
+# Every table and replica keeps point-in-time recovery (35 days), and every table has deletion
+# protection, so a bad write can be restored and a destroy or a replacing change fails instead of
+# dropping data. The replica block in AWS provider 5.x can't set deletion protection, so the
+# replicas don't have it yet (docs/TASKS.md).
 
 variable "name" {
   description = "Region-free name prefix for tables (shared across Global Table replicas), e.g. rewind-dev"
@@ -35,11 +40,12 @@ locals {
 }
 
 resource "aws_dynamodb_table" "users" {
-  name             = "${var.name}-users"
-  billing_mode     = "PAY_PER_REQUEST"
-  hash_key         = "user_id"
-  stream_enabled   = true
-  stream_view_type = local.stream_view_type
+  name                        = "${var.name}-users"
+  billing_mode                = "PAY_PER_REQUEST"
+  deletion_protection_enabled = true
+  hash_key                    = "user_id"
+  stream_enabled              = true
+  stream_view_type            = local.stream_view_type
 
   attribute {
     name = "user_id"
@@ -57,10 +63,15 @@ resource "aws_dynamodb_table" "users" {
     projection_type = "ALL"
   }
 
+  point_in_time_recovery {
+    enabled = true
+  }
+
   dynamic "replica" {
     for_each = toset(var.replica_regions)
     content {
-      region_name = replica.value
+      region_name            = replica.value
+      point_in_time_recovery = true
     }
   }
 
@@ -68,11 +79,12 @@ resource "aws_dynamodb_table" "users" {
 }
 
 resource "aws_dynamodb_table" "sessions" {
-  name             = "${var.name}-sessions"
-  billing_mode     = "PAY_PER_REQUEST"
-  hash_key         = "session_token"
-  stream_enabled   = true
-  stream_view_type = local.stream_view_type
+  name                        = "${var.name}-sessions"
+  billing_mode                = "PAY_PER_REQUEST"
+  deletion_protection_enabled = true
+  hash_key                    = "session_token"
+  stream_enabled              = true
+  stream_view_type            = local.stream_view_type
 
   attribute {
     name = "session_token"
@@ -98,10 +110,15 @@ resource "aws_dynamodb_table" "sessions" {
     enabled        = true
   }
 
+  point_in_time_recovery {
+    enabled = true
+  }
+
   dynamic "replica" {
     for_each = toset(var.replica_regions)
     content {
-      region_name = replica.value
+      region_name            = replica.value
+      point_in_time_recovery = true
     }
   }
 
@@ -109,11 +126,12 @@ resource "aws_dynamodb_table" "sessions" {
 }
 
 resource "aws_dynamodb_table" "videos" {
-  name             = "${var.name}-videos"
-  billing_mode     = "PAY_PER_REQUEST"
-  hash_key         = "video_id"
-  stream_enabled   = true
-  stream_view_type = local.stream_view_type
+  name                        = "${var.name}-videos"
+  billing_mode                = "PAY_PER_REQUEST"
+  deletion_protection_enabled = true
+  hash_key                    = "video_id"
+  stream_enabled              = true
+  stream_view_type            = local.stream_view_type
 
   # Finalizer: the cascade soft-delete stamps a numeric `purge_at` (epoch seconds) on
   # the tombstone; TTL hard-deletes the row after it passes.
@@ -149,10 +167,15 @@ resource "aws_dynamodb_table" "videos" {
     projection_type = "ALL"
   }
 
+  point_in_time_recovery {
+    enabled = true
+  }
+
   dynamic "replica" {
     for_each = toset(var.replica_regions)
     content {
-      region_name = replica.value
+      region_name            = replica.value
+      point_in_time_recovery = true
     }
   }
 
@@ -160,12 +183,13 @@ resource "aws_dynamodb_table" "videos" {
 }
 
 resource "aws_dynamodb_table" "comments" {
-  name             = "${var.name}-comments"
-  billing_mode     = "PAY_PER_REQUEST"
-  hash_key         = "video_id"
-  range_key        = "comment_id"
-  stream_enabled   = true
-  stream_view_type = local.stream_view_type
+  name                        = "${var.name}-comments"
+  billing_mode                = "PAY_PER_REQUEST"
+  deletion_protection_enabled = true
+  hash_key                    = "video_id"
+  range_key                   = "comment_id"
+  stream_enabled              = true
+  stream_view_type            = local.stream_view_type
 
   attribute {
     name = "video_id"
@@ -177,10 +201,15 @@ resource "aws_dynamodb_table" "comments" {
     type = "S"
   }
 
+  point_in_time_recovery {
+    enabled = true
+  }
+
   dynamic "replica" {
     for_each = toset(var.replica_regions)
     content {
-      region_name = replica.value
+      region_name            = replica.value
+      point_in_time_recovery = true
     }
   }
 
@@ -188,12 +217,13 @@ resource "aws_dynamodb_table" "comments" {
 }
 
 resource "aws_dynamodb_table" "reactions" {
-  name             = "${var.name}-reactions"
-  billing_mode     = "PAY_PER_REQUEST"
-  hash_key         = "video_id"
-  range_key        = "user_id"
-  stream_enabled   = true
-  stream_view_type = local.stream_view_type
+  name                        = "${var.name}-reactions"
+  billing_mode                = "PAY_PER_REQUEST"
+  deletion_protection_enabled = true
+  hash_key                    = "video_id"
+  range_key                   = "user_id"
+  stream_enabled              = true
+  stream_view_type            = local.stream_view_type
 
   attribute {
     name = "video_id"
@@ -205,10 +235,15 @@ resource "aws_dynamodb_table" "reactions" {
     type = "S"
   }
 
+  point_in_time_recovery {
+    enabled = true
+  }
+
   dynamic "replica" {
     for_each = toset(var.replica_regions)
     content {
-      region_name = replica.value
+      region_name            = replica.value
+      point_in_time_recovery = true
     }
   }
 
@@ -216,21 +251,27 @@ resource "aws_dynamodb_table" "reactions" {
 }
 
 resource "aws_dynamodb_table" "video_stats" {
-  name             = "${var.name}-video_stats"
-  billing_mode     = "PAY_PER_REQUEST"
-  hash_key         = "video_id"
-  stream_enabled   = true
-  stream_view_type = local.stream_view_type
+  name                        = "${var.name}-video_stats"
+  billing_mode                = "PAY_PER_REQUEST"
+  deletion_protection_enabled = true
+  hash_key                    = "video_id"
+  stream_enabled              = true
+  stream_view_type            = local.stream_view_type
 
   attribute {
     name = "video_id"
     type = "S"
   }
 
+  point_in_time_recovery {
+    enabled = true
+  }
+
   dynamic "replica" {
     for_each = toset(var.replica_regions)
     content {
-      region_name = replica.value
+      region_name            = replica.value
+      point_in_time_recovery = true
     }
   }
 
@@ -238,12 +279,13 @@ resource "aws_dynamodb_table" "video_stats" {
 }
 
 resource "aws_dynamodb_table" "comment_reactions" {
-  name             = "${var.name}-comment_reactions"
-  billing_mode     = "PAY_PER_REQUEST"
-  hash_key         = "video_id"
-  range_key        = "sk"
-  stream_enabled   = true
-  stream_view_type = local.stream_view_type
+  name                        = "${var.name}-comment_reactions"
+  billing_mode                = "PAY_PER_REQUEST"
+  deletion_protection_enabled = true
+  hash_key                    = "video_id"
+  range_key                   = "sk"
+  stream_enabled              = true
+  stream_view_type            = local.stream_view_type
 
   attribute {
     name = "video_id"
@@ -255,10 +297,15 @@ resource "aws_dynamodb_table" "comment_reactions" {
     type = "S"
   }
 
+  point_in_time_recovery {
+    enabled = true
+  }
+
   dynamic "replica" {
     for_each = toset(var.replica_regions)
     content {
-      region_name = replica.value
+      region_name            = replica.value
+      point_in_time_recovery = true
     }
   }
 
@@ -266,12 +313,13 @@ resource "aws_dynamodb_table" "comment_reactions" {
 }
 
 resource "aws_dynamodb_table" "view_history" {
-  name             = "${var.name}-view_history"
-  billing_mode     = "PAY_PER_REQUEST"
-  hash_key         = "user_id"
-  range_key        = "watched_at"
-  stream_enabled   = true
-  stream_view_type = local.stream_view_type
+  name                        = "${var.name}-view_history"
+  billing_mode                = "PAY_PER_REQUEST"
+  deletion_protection_enabled = true
+  hash_key                    = "user_id"
+  range_key                   = "watched_at"
+  stream_enabled              = true
+  stream_view_type            = local.stream_view_type
 
   attribute {
     name = "user_id"
@@ -296,10 +344,15 @@ resource "aws_dynamodb_table" "view_history" {
     projection_type = "KEYS_ONLY"
   }
 
+  point_in_time_recovery {
+    enabled = true
+  }
+
   dynamic "replica" {
     for_each = toset(var.replica_regions)
     content {
-      region_name = replica.value
+      region_name            = replica.value
+      point_in_time_recovery = true
     }
   }
 
@@ -307,21 +360,27 @@ resource "aws_dynamodb_table" "view_history" {
 }
 
 resource "aws_dynamodb_table" "invite_codes" {
-  name             = "${var.name}-invite_codes"
-  billing_mode     = "PAY_PER_REQUEST"
-  hash_key         = "code"
-  stream_enabled   = true
-  stream_view_type = local.stream_view_type
+  name                        = "${var.name}-invite_codes"
+  billing_mode                = "PAY_PER_REQUEST"
+  deletion_protection_enabled = true
+  hash_key                    = "code"
+  stream_enabled              = true
+  stream_view_type            = local.stream_view_type
 
   attribute {
     name = "code"
     type = "S"
   }
 
+  point_in_time_recovery {
+    enabled = true
+  }
+
   dynamic "replica" {
     for_each = toset(var.replica_regions)
     content {
-      region_name = replica.value
+      region_name            = replica.value
+      point_in_time_recovery = true
     }
   }
 
@@ -329,21 +388,27 @@ resource "aws_dynamodb_table" "invite_codes" {
 }
 
 resource "aws_dynamodb_table" "verification_tokens" {
-  name             = "${var.name}-verification_tokens"
-  billing_mode     = "PAY_PER_REQUEST"
-  hash_key         = "token"
-  stream_enabled   = true
-  stream_view_type = local.stream_view_type
+  name                        = "${var.name}-verification_tokens"
+  billing_mode                = "PAY_PER_REQUEST"
+  deletion_protection_enabled = true
+  hash_key                    = "token"
+  stream_enabled              = true
+  stream_view_type            = local.stream_view_type
 
   attribute {
     name = "token"
     type = "S"
   }
 
+  point_in_time_recovery {
+    enabled = true
+  }
+
   dynamic "replica" {
     for_each = toset(var.replica_regions)
     content {
-      region_name = replica.value
+      region_name            = replica.value
+      point_in_time_recovery = true
     }
   }
 
@@ -351,11 +416,12 @@ resource "aws_dynamodb_table" "verification_tokens" {
 }
 
 resource "aws_dynamodb_table" "transcode_jobs" {
-  name             = "${var.name}-transcode_jobs"
-  billing_mode     = "PAY_PER_REQUEST"
-  hash_key         = "job_id"
-  stream_enabled   = true
-  stream_view_type = local.stream_view_type
+  name                        = "${var.name}-transcode_jobs"
+  billing_mode                = "PAY_PER_REQUEST"
+  deletion_protection_enabled = true
+  hash_key                    = "job_id"
+  stream_enabled              = true
+  stream_view_type            = local.stream_view_type
 
   attribute {
     name = "job_id"
@@ -373,10 +439,15 @@ resource "aws_dynamodb_table" "transcode_jobs" {
     projection_type = "ALL"
   }
 
+  point_in_time_recovery {
+    enabled = true
+  }
+
   dynamic "replica" {
     for_each = toset(var.replica_regions)
     content {
-      region_name = replica.value
+      region_name            = replica.value
+      point_in_time_recovery = true
     }
   }
 
@@ -389,21 +460,27 @@ resource "aws_dynamodb_table" "transcode_jobs" {
 # that Region's job and replicated so either Region can read both (docs/DESIGN.md §10.20). Holds
 # video ids and scores only; readers must still check each video's visibility.
 resource "aws_dynamodb_table" "trending" {
-  name             = "${var.name}-trending"
-  billing_mode     = "PAY_PER_REQUEST"
-  hash_key         = "region"
-  stream_enabled   = true
-  stream_view_type = local.stream_view_type
+  name                        = "${var.name}-trending"
+  billing_mode                = "PAY_PER_REQUEST"
+  deletion_protection_enabled = true
+  hash_key                    = "region"
+  stream_enabled              = true
+  stream_view_type            = local.stream_view_type
 
   attribute {
     name = "region"
     type = "S"
   }
 
+  point_in_time_recovery {
+    enabled = true
+  }
+
   dynamic "replica" {
     for_each = toset(var.replica_regions)
     content {
-      region_name = replica.value
+      region_name            = replica.value
+      point_in_time_recovery = true
     }
   }
 
