@@ -82,6 +82,15 @@ resource "aws_eks_addon" "cloudwatch_observability" {
   # (1.37 needs v6.6.0 or later). PRESERVE keeps any setting changed on the cluster.
   addon_version               = var.cloudwatch_addon_version
   resolve_conflicts_on_update = "PRESERVE"
+
+  # v8 adds an OTLP receiver on host ports 4317/4318 of every node and can scrape every
+  # ServiceMonitor. Nothing here sends OTLP to the node (Application Signals uses the agent's own
+  # 4315/4316 Service), and scraping would hit the mesh's STRICT mTLS metrics ports and copy the
+  # in-cluster Prometheus series into CloudWatch at a cost, so both stay off.
+  configuration_values = jsonencode({
+    otlp                  = { enabled = false }
+    otelPrometheusMonitor = { enabled = false }
+  })
 }
 
 # --- EKS Cluster (Auto Mode) ---
