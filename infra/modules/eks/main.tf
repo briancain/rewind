@@ -93,6 +93,14 @@ resource "aws_eks_cluster" "this" {
 
   bootstrap_self_managed_addons = false
 
+  # Set explicitly rather than left to the API default. STANDARD would auto-upgrade the cluster at the
+  # end of standard support, possibly to a version the pinned Istio doesn't support; EXTENDED keeps
+  # the version through extended support (at extra cost after standard support ends), so we upgrade
+  # on our own schedule before then.
+  upgrade_policy {
+    support_type = "EXTENDED"
+  }
+
   vpc_config {
     subnet_ids              = var.subnet_ids
     endpoint_private_access = true
