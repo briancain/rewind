@@ -52,8 +52,11 @@ jobs:
           echo "VALKEY_PASSWORD=$VALKEY_PASSWORD" >> "$GITHUB_ENV"
           docker run -d --name valkey -p 127.0.0.1:6379:6379 valkey/valkey:9.2.1 \
             valkey-server --requirepass "$VALKEY_PASSWORD"
-      # The events tests (services/shared/tests/events_test.rs) declare their own queues on the
-      # default vhost; the password is made up per run, never stored.
+      # The events tests (services/shared/tests/events_test.rs) and analytics-ingest's consumer
+      # tests declare their own queues on the default vhost; the password is made up per run,
+      # never stored. The readiness check runs as the rabbitmq user: run as root before the broker
+      # has booted, it writes the Erlang cookie as root and the broker exits unable to read it.
+      # The step fails, with the broker's logs, if the broker isn't listening.
       - name: Start RabbitMQ
         run: |
           RABBITMQ_PASSWORD=$(openssl rand -hex 24)
@@ -62,7 +65,14 @@ jobs:
           docker run -d --name rabbitmq -p 127.0.0.1:5672:5672 \
             -e RABBITMQ_DEFAULT_USER=rewind -e RABBITMQ_DEFAULT_PASS="$RABBITMQ_PASSWORD" \
             rabbitmq:4.4.1-management
-          for i in $(seq 1 60); do docker exec rabbitmq rabbitmq-diagnostics -q check_running && break; sleep 2; done
+          for i in $(seq 1 60); do
+            if docker exec -u rabbitmq rabbitmq rabbitmq-diagnostics -q check_port_listener 5672 >/dev/null 2>&1; then
+              echo "RabbitMQ is up"; exit 0
+            fi
+            sleep 2
+          done
+          echo "RabbitMQ did not start"; docker ps -a --filter name=rabbitmq; docker logs rabbitmq 2>&1 | tail -n 50
+          exit 1
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
