@@ -5,8 +5,11 @@
 # One versioned control plane (revision) at a time, selected through the `prod-stable` revision tag
 # that namespaces and pods name in their `istio.io/rev` label. An upgrade installs the next revision
 # beside this one, restarts a few workloads onto it, then moves the tag (helm/mesh-tag) and removes
-# the old revision. Sources: istio.io "Install with Helm", "Canary upgrades with Helm", "Install
-# the Istio CNI node agent", and the 1.32.1 chart values.
+# the old revision. A patch upgrade within a minor is done in place instead: bump istio_version and
+# keep `revision`, because this module holds one revision, so renaming it would delete istiod before
+# the new one exists and the fail-closed injection webhook would block every new pod. Sources:
+# istio.io "Install with Helm", "Canary upgrades with Helm", "Install the Istio CNI node agent", and
+# the 1.32 chart values.
 
 terraform {
   required_providers {
@@ -22,11 +25,11 @@ terraform {
 variable "istio_version" {
   description = "Istio chart and image version"
   type        = string
-  default     = "1.32.1"
+  default     = "1.32.2"
 }
 
 variable "revision" {
-  description = "Control plane revision installed by this module (the version with dashes)"
+  description = "Control plane revision installed by this module: the minor's first version with dashes, kept across patch upgrades (see the header)"
   type        = string
   default     = "1-32-1"
 }
