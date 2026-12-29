@@ -307,7 +307,8 @@ async fn full_crud_flow() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
 
-    // Publish
+    // Publish (once transcode has written its output)
+    give_output(&video_id).await;
     let resp = app
         .clone()
         .oneshot(
@@ -445,6 +446,7 @@ async fn surf_returns_deterministic_results() {
             .unwrap();
         let body = body_json(resp).await;
         let vid = body["video_id"].as_str().unwrap().to_string();
+        give_output(&vid).await;
 
         app.clone()
             .oneshot(
@@ -815,6 +817,7 @@ async fn publish_video(app: &Router, token: &str) -> String {
         .as_str()
         .unwrap()
         .to_string();
+    give_output(&video_id).await;
     let resp = app
         .clone()
         .oneshot(
@@ -1087,6 +1090,115 @@ async fn get_by_id_asks_identity_only_for_private_and_survives_it_being_down() {
         "identity down: the owner is served as anonymous, not a 5xx"
     );
     assert!(calls.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+}
+
+/// What transcode writes when a video finishes: its manifest.
+async fn give_output(id: &str) {
+    use aws_sdk_dynamodb::types::AttributeValue as A;
+    let config = shared::config::ServiceConfig::from_env("video-catalog");
+    let db = shared::dynamo::create_client(&config).await;
+    db.update_item()
+        .table_name(shared::tables::table("videos"))
+        .key("video_id", A::S(id.to_string()))
+        .update_expression("SET manifest_url = :m")
+        .expression_attribute_values(
+            ":m",
+            A::S(format!("https://cdn.example.com/hls/{id}/master.m3u8")),
+        )
+        .send()
+        .await
+        .unwrap();
+}
+
+/// Set a video's status directly, as transcode or delete would.
+async fn set_status(id: &str, status: &str) {
+    use aws_sdk_dynamodb::types::AttributeValue as A;
+    let config = shared::config::ServiceConfig::from_env("video-catalog");
+    let db = shared::dynamo::create_client(&config).await;
+    db.update_item()
+        .table_name(shared::tables::table("videos"))
+        .key("video_id", A::S(id.to_string()))
+        .update_expression("SET #s = :s")
+        .expression_attribute_names("#s", "status")
+        .expression_attribute_values(":s", A::S(status.to_string()))
+        .send()
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn owner_status_changes_need_playable_output_and_an_owner_settable_status() {
+    let (app, token) = setup().await;
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/videos")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {}", token))
+                .body(Body::from(
+                    json!({"title": "Guard", "description": "x", "genre": "x", "tags": []})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let vid = body_json(resp).await["video_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let patch = |status: &'static str| {
+        let app = app.clone();
+        let token = token.clone();
+        let vid = vid.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/videos/{vid}/status"))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(json!({ "status": status }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        }
+    };
+
+    assert_eq!(
+        patch("published").await,
+        StatusCode::CONFLICT,
+        "draft, no output"
+    );
+
+    give_output(&vid).await;
+    assert_eq!(
+        patch("published").await,
+        StatusCode::NO_CONTENT,
+        "draft with output"
+    );
+    assert_eq!(patch("draft").await, StatusCode::NO_CONTENT, "unpublish");
+    assert_eq!(
+        patch("published").await,
+        StatusCode::NO_CONTENT,
+        "republish"
+    );
+
+    set_status(&vid, "processing").await;
+    assert_eq!(patch("published").await, StatusCode::CONFLICT, "processing");
+    assert_eq!(
+        patch("draft").await,
+        StatusCode::CONFLICT,
+        "processing to draft"
+    );
+
+    set_status(&vid, "deleted").await;
+    assert_eq!(patch("published").await, StatusCode::NOT_FOUND, "deleted");
 }
 
 /// Put a raw videos item, so the predicate sees exactly the attributes under test.

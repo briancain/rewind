@@ -243,20 +243,54 @@ pub async fn update_status(
 ) -> Result<Option<String>, AppError> {
     let now = chrono::Utc::now().to_rfc3339();
 
-    let out = db
+    let result = db
         .update_item()
         .table_name(shared::tables::table("videos"))
         .key("video_id", AttributeValue::S(video_id.to_string()))
         .update_expression("SET #s = :status, updated_at = :now")
+        .condition_expression(owner_status_condition(status))
         .expression_attribute_names("#s", "status")
         .expression_attribute_values(":status", AttributeValue::S(status.as_str().to_string()))
         .expression_attribute_values(":now", AttributeValue::S(now))
+        .expression_attribute_values(
+            ":draft",
+            AttributeValue::S(VideoStatus::Draft.as_str().to_string()),
+        )
+        .expression_attribute_values(
+            ":published",
+            AttributeValue::S(VideoStatus::Published.as_str().to_string()),
+        )
         .return_values(ReturnValue::UpdatedOld)
         .send()
-        .await
-        .map_err(AppError::internal)?;
+        .await;
 
-    Ok(previous_status(out.attributes()))
+    match result {
+        Ok(out) => Ok(previous_status(out.attributes())),
+        Err(e)
+            if e.as_service_error()
+                .is_some_and(|se| se.is_conditional_check_failed_exception()) =>
+        {
+            Err(AppError::Conflict(match status {
+                VideoStatus::Published => {
+                    "video can't be published until it has finished processing".to_string()
+                }
+                _ => "video can't change status while it is processing".to_string(),
+            }))
+        }
+        Err(e) => Err(AppError::internal(e)),
+    }
+}
+
+// The owner may only move a video between draft and published, so the condition also keeps a status
+// write from overwriting a processing, failed or deleted (tombstoned) row. Publishing needs playable
+// output: a manifest from MediaConvert, or the MP4 key the local ffmpeg path sets.
+fn owner_status_condition(target: VideoStatus) -> &'static str {
+    match target {
+        VideoStatus::Published => {
+            "#s IN (:draft, :published) AND (attribute_exists(manifest_url) OR attribute_exists(s3_key))"
+        }
+        _ => "#s IN (:draft, :published)",
+    }
 }
 
 fn previous_status(old: Option<&HashMap<String, AttributeValue>>) -> Option<String> {
