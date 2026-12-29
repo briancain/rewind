@@ -16,10 +16,6 @@ tracks work that isn't done yet.**
 **The platform is behind SSO on a single hostname, and the content CDN requires a signed cookie.** See
 `DESIGN.md` §10.13. What's left:
 
-- [ ] **Enable the deep canary tier.** Both regions still run `shallow` only, so the upload and
-  transcode paths have no scheduled coverage. Deep is mutating (a real upload + a transcode job), so it
-  was left suspended pending a cost/noise decision rather than a technical one.
-
 - [ ] **Signed-cookie ABR for private video.** Private video is still a presigned progressive MP4, so it
   has no adaptive bitrate. The signing machinery now exists (§10.13) and could be scoped per-viewer.
 
@@ -31,8 +27,6 @@ tracks work that isn't done yet.**
 
 ## Next up (after this round)
 
-- [x] **Enable the deep canary tier in both regions.** Done with the up next rail (DESIGN §10.21):
-  `deep` runs daily on the staggered schedules and `canary_freshness` covers it.
 - [ ] **Enforce Pod Security `restricted` in `discovery`.** It runs at warn and audit only, since
   catalog and search don't pass yet. Give them the security context recommendations and
   analytics-ingest use (non-root user, read-only root, no capabilities, `RuntimeDefault` seccomp,
@@ -53,7 +47,7 @@ tracks work that isn't done yet.**
   doesn't fire. The stream reader connects to whichever broker node the Service picks; find why that
   node's stream replica isn't running and fix it, or have the reader retry on another node.
 - [ ] **Fold the region-routing check into the deep canary tier.** The shallow tier already asserts
-  in-region routing (the `region-routing` step); add the same check to `deep` once it's enabled.
+  in-region routing (the `region-routing` step); add the same check to `deep`.
 - [ ] **Assert CDN edge invalidation in the deep canary tier.** The deep canary already deletes its
   seeded video through the real §10.6 cascade and verifies the *origin* (DDB rows + S3 objects) is
   reclaimed, but it does not check that the deleted video's paths were purged at the *edge* (the
@@ -62,16 +56,14 @@ tracks work that isn't done yet.**
   distribution — the light version is `cloudfront:ListInvalidations`/`GetInvalidation` (needs that
   read-only grant added to the canary IRSA role), confirming the worker issued it; a stronger version
   would prime an edge-cached object and poll a `cdn.<domain>` GET to 403/404 through invalidation
-  propagation (slower, flake-prone — likely the heavier lifecycle canary below). *Prereq: deep canary
-  enabled in both regions (above).*
+  propagation (slower, flake-prone — likely the heavier lifecycle canary below).
 - [ ] **Phase 4 — multi-region resilience drills (NGRH analysis).** Regional fail-away (health-check
   → Route 53 shift), kill a region mid-transcode → confirm the survivor's stuck-`processing`
   reconciler alarms, observe CRR lag/RTC metrics, CloudFront origin-group failover under a regional
   S3 outage. Also validate the in-region resilience added after the node-rotation incident: drain a
   node → confirm PDBs + `/health` target draining keep it graceful (no ALB 5xx) and that
   `alb-elb-5xx` fires when targets are genuinely unhealthy; kill one AZ → confirm the zone
-  anti-affinity (2-AZ spread) keeps the region serving without a cross-region failover. *Prereq: deep canary enabled in
-  both regions (above).*
+  anti-affinity (2-AZ spread) keeps the region serving without a cross-region failover.
 - [ ] **CI/CD pipeline.** Automate build → test → push → deploy on git push. Today deploys run from a
   laptop via `deploy.sh` (CI runs on every push, but there's no automated CD).
 - [ ] **Upload requests arrive twice.** In the July and August upload logs every `/uploads/initiate`
@@ -88,6 +80,11 @@ tracks work that isn't done yet.**
   two registrations of one email with two invite codes at about the same time both succeed, even in
   one Region (DESIGN §10.5). Add an email lock item (PK = normalized email) to the registration
   transaction, conditional on not existing.
+- [ ] **`cargo test -p identity` doesn't compile on its own.** `identity/src/password.rs` uses
+  `rand_core::OsRng`, whose `getrandom` feature only gets switched on when a crate that depends on
+  `rand` (catalog, streaming, recommendations) is built in the same command. `cargo test --all`, CI
+  and the image build (`--bin identity`) are fine; `-p identity` and `-p social` alone fail. Enable
+  the feature in identity's own `Cargo.toml` (argon2 `std`, or `rand_core` with `getrandom`).
 - [ ] **Seed more fair-use content.** Find 4–5 more free / fair-use / public-domain videos from the
   internet and upload them so the live platform feels more fully featured (better feed, search, and
   surf experience). Verify licensing (CC0 / CC-BY / public domain) and attribute where required.
@@ -200,9 +197,6 @@ tracks work that isn't done yet.**
   align on what it actually does for us** — latency + health-check routing already auto-fails-away,
   so scope/value (operator-initiated failover, safety rules, the 5-endpoint cluster cost) must be
   defined before building.
-- [ ] **Service mesh (Istio / App Mesh).** Adopt when pod-to-pod calls appear (recommendations,
-  notifications, DRM/license validation, live chat). Current architecture is hub-and-spoke
-  (services → AWS managed services), so a mesh adds complexity without value today.
 - [ ] **Canary search-term tuning.** Set a stable `CANARY_SEARCH_TERM` and flip
   `searchExpectHit=true` once a known seed term reliably exists.
 - [ ] **Real email flows (verification + forgot-password).** Requires SES production access or
